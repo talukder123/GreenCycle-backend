@@ -1,0 +1,291 @@
+# 02 — API Development & Route Handling
+
+**Base URL (local):** `http://localhost:5000/api`  
+**Frontend:** Next.js App Router  
+**Authentication:** Better Auth issues the JWT; Express verifies it.  
+**Important:** Better Auth's own auth endpoints are not reimplemented as duplicate Express login/register endpoints.
+
+## 1. API conventions
+
+- Use REST resources and predictable HTTP methods.
+- Private requests send `Authorization: Bearer <JWT>`.
+- Use JSON for ordinary payloads; use a controlled upload route or signed direct-upload flow for images.
+- Use `:id` as a path placeholder, not a literal value.
+- Validate params, query and body before controller execution.
+- Use server-side pagination/filtering/sorting for Admin and Operator lists.
+- Never accept `role`, `customerId`, `assignedOperatorId`, `finalFee`, `paymentStatus=PAID` or privileged status values from untrusted clients without server-side derivation/authorization.
+- Keep request status and payment status separate.
+- Use one standard response envelope.
+
+## 2. Route mounting
+
+Example `application/routes.js`:
+
+```js
+import { Router } from "express";
+import categoryRoutes from "../modules/categories/category.routes.js";
+import areaRoutes from "../modules/areas/area.routes.js";
+import requestRoutes from "../modules/requests/request.routes.js";
+import operatorRoutes from "../modules/operators/operator.routes.js";
+import paymentRoutes from "../modules/payments/payment.routes.js";
+import recyclingRoutes from "../modules/recycling/recycling.routes.js";
+import notificationRoutes from "../modules/notifications/notification.routes.js";
+import dashboardRoutes from "../modules/dashboard/dashboard.routes.js";
+import aiRoutes from "../modules/ai/ai.routes.js";
+import uploadRoutes from "../modules/uploads/upload.routes.js";
+import userRoutes from "../modules/users/user.routes.js";
+
+const router = Router();
+
+router.use("/users", userRoutes);
+router.use("/categories", categoryRoutes);
+router.use("/areas", areaRoutes);
+router.use("/requests", requestRoutes);
+router.use("/operators", operatorRoutes);
+router.use("/payments", paymentRoutes);
+router.use("/recycling", recyclingRoutes);
+router.use("/notifications", notificationRoutes);
+router.use("/dashboard", dashboardRoutes);
+router.use("/ai", aiRoutes);
+router.use("/uploads", uploadRoutes);
+
+export default router;
+```
+
+Mount in `app.js`:
+
+```js
+app.use("/api", apiRoutes);
+app.use(notFoundMiddleware);
+app.use(errorHandler);
+```
+
+The route module should be the only place that connects a URL/method to its middleware/controller chain.
+
+## 3. Proposed API endpoint catalogue
+
+The assignment specifies functional requirements, not every exact URL. The following is a consistent implementation contract. Keep frontend calls aligned with the final backend route names.
+
+### 3.1 User profile
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/users/me` | Authenticated | Return current user's safe profile and role |
+| PATCH | `/users/me` | Authenticated | Update own editable profile |
+| GET | `/users/:userId` | Admin only, if needed | Read safe user details |
+
+Better Auth handles sign-up, sign-in, Google OAuth, sign-out and JWT/session issuance.
+
+### 3.2 Public categories and areas
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/categories` | Public | List active categories |
+| GET | `/categories/:categoryId` | Public | Active category details |
+| GET | `/areas` | Public | List active service areas |
+
+### 3.3 Admin categories
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/admin/categories` | Admin | List all active/inactive categories |
+| POST | `/admin/categories` | Admin | Create category; image required |
+| GET | `/admin/categories/:categoryId` | Admin | Category detail |
+| PATCH | `/admin/categories/:categoryId` | Admin | Update category, price or active state |
+| DELETE | `/admin/categories/:categoryId` | Admin | Delete only if no historical references; otherwise deactivate |
+
+### 3.4 Admin service areas
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/admin/areas` | Admin | List all areas |
+| POST | `/admin/areas` | Admin | Create area |
+| GET | `/admin/areas/:areaId` | Admin | Area details |
+| PATCH | `/admin/areas/:areaId` | Admin | Update/activate/deactivate |
+| DELETE | `/admin/areas/:areaId` | Admin | Delete only if unused |
+
+### 3.5 Customer requests
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| POST | `/requests` | Customer | Create collection request |
+| GET | `/requests/my` | Customer | List own requests |
+| GET | `/requests/:requestId` | Owner Customer, assigned Operator or Admin | Role-safe details |
+| PATCH | `/requests/:requestId/cancel` | Owner Customer; eligible statuses | Cancel before collection starts |
+
+Create-request body should contain category IDs, estimated weights, optional description/image, pickup address, active area ID, preferred date/time and instructions. Customer ID, price snapshots, status and estimated fee are assigned by backend.
+
+### 3.6 Admin request management
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/admin/requests` | Admin | Search/filter/sort/paginate all requests |
+| GET | `/admin/requests/:requestId` | Admin | Full administrative details |
+| PATCH | `/admin/requests/:requestId/approve` | Admin | Approve and assign active Operator |
+| PATCH | `/admin/requests/:requestId/reject` | Admin | Reject with mandatory reason |
+| PATCH | `/admin/requests/:requestId/assign` | Admin | Assign/reassign before collection begins |
+
+### 3.7 Operator management
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/admin/operators` | Admin | List Operators |
+| POST | `/admin/operators` | Admin | Create Operator account |
+| GET | `/admin/operators/:operatorId` | Admin | Operator details/statistics |
+| PATCH | `/admin/operators/:operatorId` | Admin | Update allowed details/active state |
+| DELETE | `/admin/operators/:operatorId` | Admin | Delete only if safe; otherwise deactivate |
+
+Only Admin can create Operator accounts. The request body must never be allowed to create an Admin account.
+
+### 3.8 Operator workflow
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/operator/requests` | Operator | Own assigned requests only |
+| GET | `/operator/requests/:requestId` | Assigned Operator | Assigned request detail |
+| PATCH | `/operator/requests/:requestId/schedule` | Assigned Operator | Save pickup schedule |
+| PATCH | `/operator/requests/:requestId/collection` | Assigned Operator | Record actual weights, proof and notes |
+| GET | `/operator/recycling` | Operator | Own eligible recycling work |
+| GET | `/operator/requests/:requestId/recycling` | Assigned Operator | Read category processing data |
+| PUT | `/operator/requests/:requestId/recycling` | Assigned Operator | Save category recycling records |
+| PATCH | `/operator/requests/:requestId/complete` | Assigned Operator | Complete after all category records processed |
+
+### 3.9 Payments — choose one provider
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| POST | `/payments/initiate` | Customer, own eligible request | Create payment session for final fee |
+| GET | `/payments/my` | Customer | Own payment history |
+| GET | `/payments/:paymentId` | Payment owner/Admin as permitted | Payment detail |
+| GET | `/payments/:paymentId/status` | Payment owner/Admin | Server-confirmed payment status |
+| POST | `/payments/webhook` | Gateway verification, not ordinary user JWT | Receive and verify provider event |
+| POST | `/payments/:paymentId/verify` | Secure provider return flow if required | Verify transaction directly with provider |
+
+Use SSLCommerz OR Stripe. Exact callback/webhook contract depends on the chosen provider. Webhook must verify provider authenticity and transaction data. Browser redirect is never proof of payment.
+
+### 3.10 Notifications, AI and uploads
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/notifications` | Authenticated | Current user's notifications |
+| PATCH | `/notifications/:notificationId/read` | Owner | Mark one read |
+| PATCH | `/notifications/read-all` | Authenticated | Mark own notifications read |
+| DELETE | `/notifications/:notificationId` | Owner | Delete own notification if supported |
+| POST | `/ai/chat` | Authenticated or public by product policy | Recycling assistant message |
+| POST | `/uploads/image` | Authenticated, resource/role restricted | Validate and upload image |
+
+AI key and Cloudinary secret stay on backend.
+
+### 3.11 Dashboard APIs
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/dashboard/customer` | Customer | Customer summary and recent requests |
+| GET | `/dashboard/operator` | Operator | Assigned work summary and charts |
+| GET | `/dashboard/admin` | Admin | Platform-wide statistics and charts |
+
+Choose one canonical dashboard endpoint per role. Do not keep duplicate paths such as both `/operator/dashboard` and `/dashboard/operator`.
+
+## 4. Middleware order in route definitions
+
+Example:
+
+```js
+router.patch(
+  "/:requestId/schedule",
+  authenticate,
+  requireRole("operator"),
+  validate(scheduleRequestSchema),
+  operatorController.scheduleRequest
+);
+```
+
+The controller/service must still check that the request is assigned to the authenticated Operator and that its current status allows scheduling.
+
+For an Admin-only endpoint:
+
+```js
+router.post(
+  "/",
+  authenticate,
+  requireRole("admin"),
+  validate(createCategorySchema),
+  categoryController.create
+);
+```
+
+For a Customer-owned endpoint:
+
+```js
+router.patch(
+  "/:requestId/cancel",
+  authenticate,
+  requireRole("customer"),
+  validate(cancelRequestSchema),
+  requestController.cancelOwnRequest
+);
+```
+
+The service/repository query must include both request ID and authenticated customer ID; do not fetch by ID and assume the frontend is honest.
+
+## 5. Pagination, search, sort and filter
+
+Recommended query pattern:
+
+`GET /admin/requests?page=1&limit=10&search=GC-1001&status=REQUESTED&paymentStatus=UNPAID&sortBy=createdAt&sortOrder=desc`
+
+Rules:
+- Validate and cap `limit` (for example, maximum 100).
+- Whitelist allowed `sortBy` fields; never pass arbitrary client field names directly to MongoDB sort.
+- Escape/limit search input; use indexed fields or safe text search.
+- Build filters from an allowlist.
+- Return `items`, `page`, `limit`, `totalItems`, `totalPages`.
+- Apply the same pattern to Operator requests, categories, Operators and areas where relevant.
+
+## 6. Controller/service/repository example flow
+
+Example request creation:
+
+```text
+POST /requests
+  -> authenticate
+  -> requireRole("customer")
+  -> validate(createRequestSchema)
+  -> requestController.create
+  -> requestService.createRequest(authenticatedUser, input)
+  -> validate active categories and area
+  -> read current category prices
+  -> create request with price snapshots and REQUESTED/UNPAID statuses
+  -> create notification
+  -> return 201 + safe request response
+```
+
+Controller stays small:
+
+```js
+export const create = async (req, res, next) => {
+  try {
+    const result = await requestService.createRequest(req.user, req.body);
+    res.status(201).json({
+      success: true,
+      message: "Collection request created",
+      data: result
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+```
+
+## 7. API acceptance checklist
+
+- [ ] All routes mounted under `/api`.
+- [ ] Every private route verifies JWT.
+- [ ] Role middleware applied where required.
+- [ ] Ownership/assignment verified at service or query level.
+- [ ] Request body/query/params validated.
+- [ ] Pagination/filter/sort implemented server-side where required.
+- [ ] Correct HTTP codes and consistent response envelope.
+- [ ] No secrets or internal stack traces returned.
+- [ ] Payment webhook is provider-verified and idempotent.
+- [ ] Workflow transitions reject invalid current states.

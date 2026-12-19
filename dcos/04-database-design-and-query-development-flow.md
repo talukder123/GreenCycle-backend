@@ -1,0 +1,454 @@
+# 04 — Database Design & Query Development Flow
+
+**Database:** MongoDB Atlas  
+**Driver decision:** native MongoDB Node.js driver, not Mongoose.  
+**Data design principle:** embed data that belongs to one request snapshot; reference independently managed users, categories, areas and transactions.
+
+## 1. Collection overview
+
+Recommended collections:
+
+| Collection | Purpose |
+|---|---|
+| `user` | Better Auth user records plus trusted `role`, `isBlocked` and profile fields |
+| `session` | Better Auth sessions if required by configured auth adapter |
+| `account` | Better Auth OAuth/account records if required |
+| `verification` | Better Auth verification records if required |
+| `categories` | Admin-managed waste categories and current price/kg |
+| `areas` | Admin-managed collection areas |
+| `requests` | Customer collection request, category snapshots, pickup details and lifecycle |
+| `transactions` | Payment attempts and verified payment records |
+| `notifications` | User-scoped in-app notifications |
+| `recyclingCenters` | Optional reference records if recycling-centre performance is tracked; not external integration |
+
+Better Auth collection/table names must match the adapter's configured schema. Do not create parallel user/auth collections that conflict with Better Auth.
+
+## 2. Common conventions
+
+- Use MongoDB `ObjectId` for application-owned document IDs unless the auth adapter requires another ID type.
+- Keep one consistent type for `customerId`, `assignedOperatorId` and references.
+- Store dates as BSON Date in UTC.
+- Store money in integer minor units (e.g. paisa for BDT) plus currency code; avoid floating-point money.
+- Store weights in a documented unit, preferably kg as decimal with controlled precision.
+- Add `createdAt` and `updatedAt` to mutable documents.
+- Use enums/constants in code for role and status values.
+- Never store secrets or raw payment credentials in business documents.
+
+## 3. Suggested document shapes
+
+### 3.1 `user` (Better Auth user record + application fields)
+
+```js
+{
+  _id: "auth-adapter-user-id",
+  name: "Example Customer",
+  email: "customer@example.com",
+  emailVerified: false,
+  image: null,
+  role: "customer",       // customer | operator | admin
+  phone: "01XXXXXXXXX",
+  isBlocked: false,
+  createdAt: new Date(),
+  updatedAt: new Date()
+}
+```
+
+Better Auth may use different required fields or ID types. Preserve its schema and add only supported custom fields. Never let public sign-up set `role`.
+
+### 3.2 `categories`
+
+```js
+{
+  _id: ObjectId,
+  name: "Plastic",
+  slug: "plastic",
+  description: "Accepted plastic waste details",
+  examples: ["PET bottles", "clean containers"],
+  imageUrl: "https://...",
+  pricePerKgMinor: 2500,
+  currency: "BDT",
+  isActive: true,
+  createdAt: new Date(),
+  updatedAt: new Date()
+}
+```
+
+Category image is required. Price must be a non-negative/positive amount according to business policy. Validate category uniqueness (name/slug).
+
+### 3.3 `areas`
+
+```js
+{
+  _id: ObjectId,
+  name: "Chandpur Sadar",
+  city: "Chandpur",
+  description: "Service coverage description",
+  isActive: true,
+  createdAt: new Date(),
+  updatedAt: new Date()
+}
+```
+
+Only active areas are offered during Customer request creation.
+
+### 3.4 `requests`
+
+```js
+{
+  _id: ObjectId,
+  requestNumber: "GC-2026-000001",
+  customerId: "auth-adapter-user-id",
+  assignedOperatorId: "auth-adapter-user-id-or-null",
+
+  items: [
+    {
+      categoryId: ObjectId,
+      categoryNameSnapshot: "Plastic",
+      pricePerKgMinorSnapshot: 2500,
+      estimatedWeightKg: 4.5,
+      actualWeightKg: null,
+      recyclableWeightKg: null,
+      nonRecyclableWeightKg: null,
+      processingStatus: "PENDING"
+    }
+  ],
+
+  pickup: {
+    address: "Customer-provided pickup address",
+    areaId: ObjectId,
+    areaNameSnapshot: "Chandpur Sadar",
+    preferredDate: new Date(),
+    preferredTimeSlot: "10:00-12:00",
+    scheduledDate: null,
+    scheduledTimeSlot: null,
+    instructions: ""
+  },
+
+  description: "",
+  wasteImageUrl: null,
+  collectionProofImageUrl: null,
+  collectionNotes: null,
+
+  estimatedFeeMinor: 11250,
+  finalFeeMinor: null,
+  currency: "BDT",
+
+  status: "REQUESTED",
+  paymentStatus: "UNPAID",
+  rejectionReason: null,
+
+  collectedAt: null,
+  paidAt: null,
+  completedAt: null,
+  cancelledAt: null,
+
+  createdAt: new Date(),
+  updatedAt: new Date()
+}
+```
+
+Snapshot category name and price on request creation so later Admin price changes do not rewrite historical requests. The example fee is illustrative only; calculate it on the server.
+
+### 3.5 `transactions`
+
+```js
+{
+  _id: ObjectId,
+  requestId: ObjectId,
+  customerId: "auth-adapter-user-id",
+  provider: "sslcommerz", // or stripe; choose one
+  providerSessionId: "provider-session-id",
+  providerTransactionId: null,
+  amountMinor: 11250,
+  currency: "BDT",
+  status: "PENDING", // PENDING | PAID | FAILED
+  idempotencyKey: "unique-server-generated-key",
+  verifiedAt: null,
+  providerPayloadSafe: null,
+  createdAt: new Date(),
+  updatedAt: new Date()
+}
+```
+
+Store only safe, necessary provider metadata. Do not store card details or secrets.
+
+### 3.6 `notifications`
+
+```js
+{
+  _id: ObjectId,
+  userId: "auth-adapter-user-id",
+  type: "REQUEST_APPROVED",
+  title: "Request approved",
+  message: "Your collection request has been approved.",
+  relatedRequestId: ObjectId,
+  isRead: false,
+  createdAt: new Date()
+}
+```
+
+### 3.7 Optional `recyclingCenters`
+
+Use only if the project records centre names/locations and needs centre performance aggregation. The assignment's aggregation challenge mentions recycling-centre performance, but does not require an external recycling-centre integration. A simple internal reference field/collection is enough if the workflow records it.
+
+## 4. Request and payment statuses
+
+Request status values:
+
+`REQUESTED`, `APPROVED`, `REJECTED`, `SCHEDULED`, `COLLECTED`, `AWAITING_PAYMENT`, `PAID`, `COMPLETED`, `CANCELLED`.
+
+Payment status values:
+
+`UNPAID`, `PENDING`, `PAID`, `FAILED`.
+
+Per-category recycling processing status:
+
+`PENDING`, `PROCESSED`.
+
+Do not combine request and payment status into one field.
+
+## 5. Index plan
+
+Create indexes according to actual query patterns:
+
+```js
+await db.collection("user").createIndex({ email: 1 }, { unique: true });
+
+await db.collection("categories").createIndex({ slug: 1 }, { unique: true });
+await db.collection("categories").createIndex({ isActive: 1, name: 1 });
+
+await db.collection("areas").createIndex({ isActive: 1, name: 1 });
+
+await db.collection("requests").createIndex({ requestNumber: 1 }, { unique: true });
+await db.collection("requests").createIndex({ customerId: 1, createdAt: -1 });
+await db.collection("requests").createIndex({ assignedOperatorId: 1, status: 1, createdAt: -1 });
+await db.collection("requests").createIndex({ status: 1, paymentStatus: 1, createdAt: -1 });
+await db.collection("requests").createIndex({ "pickup.areaId": 1, createdAt: -1 });
+
+await db.collection("transactions").createIndex({ requestId: 1, createdAt: -1 });
+await db.collection("transactions").createIndex({ providerSessionId: 1 }, { unique: true, sparse: true });
+await db.collection("transactions").createIndex({ idempotencyKey: 1 }, { unique: true });
+
+await db.collection("notifications").createIndex({ userId: 1, isRead: 1, createdAt: -1 });
+```
+
+Avoid blindly adding every possible index. Check query plans and write cost. Better Auth may already create its own indexes; coordinate with its adapter.
+
+## 6. Query development flow
+
+For every endpoint:
+
+1. **Define use case:** who calls it, what data they may access, and what state transition is expected.
+2. **Define input contract:** path params, query filters and body schema.
+3. **Define authorization scope:** role plus ownership/assignment constraints.
+4. **Define query filter:** include authenticated user ID where applicable.
+5. **Define projection:** return only necessary fields.
+6. **Choose operation:** `findOne`, `find`, `insertOne`, `updateOne`, `findOneAndUpdate`, `aggregate`, or transaction.
+7. **Add indexes:** based on filter/sort pattern.
+8. **Handle concurrency:** use conditional updates and transactions for multi-document critical operations.
+9. **Map result:** safe DTO/response; never expose private fields.
+10. **Test:** success, invalid input, wrong role, wrong owner, stale status, duplicate request/payment and empty result.
+
+## 7. Native MongoDB driver examples
+
+### Read only active categories
+
+```js
+const categories = await db.collection("categories")
+  .find(
+    { isActive: true },
+    {
+      projection: {
+        name: 1,
+        slug: 1,
+        description: 1,
+        examples: 1,
+        imageUrl: 1,
+        pricePerKgMinor: 1,
+        currency: 1
+      }
+    }
+  )
+  .sort({ name: 1 })
+  .toArray();
+```
+
+### Customer's own requests (ownership in query)
+
+```js
+const filter = { customerId: req.user.id };
+
+const [items, totalItems] = await Promise.all([
+  db.collection("requests")
+    .find(filter)
+    .sort({ createdAt: -1 })
+    .skip((page - 1) * limit)
+    .limit(limit)
+    .toArray(),
+  db.collection("requests").countDocuments(filter)
+]);
+```
+
+### Operator's assigned requests
+
+```js
+const filter = {
+  assignedOperatorId: req.user.id,
+  ...(status ? { status } : {})
+};
+
+const items = await db.collection("requests")
+  .find(filter)
+  .sort({ createdAt: -1 })
+  .skip((page - 1) * limit)
+  .limit(limit)
+  .toArray();
+```
+
+### Conditional state transition
+
+Use a conditional update so two concurrent requests cannot both advance the same request:
+
+```js
+const result = await db.collection("requests").updateOne(
+  {
+    _id: requestId,
+    assignedOperatorId: req.user.id,
+    status: "APPROVED"
+  },
+  {
+    $set: {
+      status: "SCHEDULED",
+      "pickup.scheduledDate": scheduledDate,
+      "pickup.scheduledTimeSlot": timeSlot,
+      updatedAt: new Date()
+    }
+  }
+);
+
+if (result.modifiedCount !== 1) {
+  throw new Error("Request is not eligible for scheduling");
+}
+```
+
+In production, map this to a typed application error and return `409` for stale/invalid state.
+
+## 8. Aggregation pipelines required by the assignment
+
+All dashboard figures must be calculated from actual database records.
+
+### Total collected waste by category
+
+Unwind `items`, match collected-or-later records with actual weights, group by category snapshot:
+
+```js
+[
+  { $match: { status: { $in: ["COLLECTED", "AWAITING_PAYMENT", "PAID", "COMPLETED"] } } },
+  { $unwind: "$items" },
+  { $match: { "items.actualWeightKg": { $ne: null } } },
+  {
+    $group: {
+      _id: "$items.categoryNameSnapshot",
+      totalWeightKg: { $sum: "$items.actualWeightKg" }
+    }
+  },
+  { $sort: { totalWeightKg: -1 } }
+]
+```
+
+### Recyclable and non-recyclable totals
+
+```js
+[
+  { $unwind: "$items" },
+  {
+    $group: {
+      _id: null,
+      recyclableKg: { $sum: { $ifNull: ["$items.recyclableWeightKg", 0] } },
+      nonRecyclableKg: { $sum: { $ifNull: ["$items.nonRecyclableWeightKg", 0] } }
+    }
+  }
+]
+```
+
+### Monthly waste collection
+
+```js
+[
+  { $match: { collectedAt: { $type: "date" } } },
+  {
+    $group: {
+      _id: {
+        year: { $year: "$collectedAt" },
+        month: { $month: "$collectedAt" }
+      },
+      totalWeightKg: { $sum: { $sum: "$items.actualWeightKg" } },
+      requestCount: { $sum: 1 }
+    }
+  },
+  { $sort: { "_id.year": 1, "_id.month": 1 } }
+]
+```
+
+For the nested item total, a safer implementation is `$unwind: "$items"` before `$group`, then group by month and sum `items.actualWeightKg`. Apply a defined timezone when grouping dates.
+
+### Monthly revenue
+
+Use only verified PAID transactions:
+
+```js
+[
+  { $match: { status: "PAID", verifiedAt: { $type: "date" } } },
+  {
+    $group: {
+      _id: {
+        year: { $year: "$verifiedAt" },
+        month: { $month: "$verifiedAt" }
+      },
+      revenueMinor: { $sum: "$amountMinor" },
+      paidTransactions: { $sum: 1 }
+    }
+  },
+  { $sort: { "_id.year": 1, "_id.month": 1 } }
+]
+```
+
+### Area-wise collection
+
+Join or snapshot area name; group requests by pickup area and sum actual category weights. Use `$unwind: "$items"` before summing weights.
+
+### Request status distribution
+
+```js
+[
+  { $group: { _id: "$status", count: { $sum: 1 } } },
+  { $sort: { count: -1 } }
+]
+```
+
+### Recycling-centre performance
+
+If a centre ID/name is recorded in recycling data, group processed weights and request counts by that centre. If the project does not record a centre, do not fabricate performance figures; either add the minimal internal centre reference field or report that this metric has no source data.
+
+## 9. Transaction and consistency guidance
+
+Use MongoDB transactions when an operation must update multiple documents atomically, and ensure Atlas deployment supports transactions. Examples:
+- Payment verified: update transaction and request payment/request statuses, plus create notification.
+- Request approval/assignment: update request and create notification.
+- Completion: update request and create notification.
+
+Use conditional updates/idempotency keys to prevent repeated webhook events or concurrent workflow transitions. If a transaction is not available, design retry-safe operations with unique keys and compensating logic.
+
+## 10. Data integrity checklist
+
+- [ ] IDs and reference types are consistent.
+- [ ] Category and area references are validated as active on request creation.
+- [ ] Request stores category name and price snapshots.
+- [ ] Actual weight is recorded by assigned Operator only.
+- [ ] Final fee is calculated server-side.
+- [ ] Payment transaction is verified before marking paid.
+- [ ] Duplicate payment/webhook processing is prevented.
+- [ ] Recycling weights reconcile with actual weight.
+- [ ] Notifications are scoped to correct user.
+- [ ] Indexes cover important list and lookup queries.
+- [ ] Aggregations use actual records and correct date/timezone handling.
