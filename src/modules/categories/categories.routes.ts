@@ -1,5 +1,9 @@
 import { Router } from "express";
 import {
+    authorize,
+    authenticate,
+} from "../../middleware/auth.middleware.js";
+import {
     createCategory,
     deleteCategory,
     getActiveCategories,
@@ -10,11 +14,26 @@ import {
 
 const categoriesRouter = Router();
 
-categoriesRouter.get("/", getAllCategories);
 categoriesRouter.get("/active", getActiveCategories);
-categoriesRouter.get("/:id", getCategoryById);
-categoriesRouter.post("/", createCategory);
-categoriesRouter.patch("/:id", updateCategory);
-categoriesRouter.delete("/:id", deleteCategory);
+categoriesRouter.get("/", authenticate, authorize("admin"), getAllCategories);
+categoriesRouter.get(
+    "/:id",
+    authenticate,
+    authorize("admin"),
+    getCategoryById
+);
+categoriesRouter.post("/", authenticate, authorize("admin"), createCategory);
+categoriesRouter.patch(
+    "/:id",
+    authenticate,
+    authorize("admin"),
+    updateCategory
+);
+categoriesRouter.delete(
+    "/:id",
+    authenticate,
+    authorize("admin"),
+    deleteCategory
+);
 
 export default categoriesRouter;

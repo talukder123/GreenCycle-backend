@@ -2,6 +2,7 @@ import express, {
     Router,
     type ErrorRequestHandler,
 } from "express";
+import { authenticate } from "../../middleware/auth.middleware.js";
 import { uploadImage } from "./uploads.controller.js";
 import {
     ALLOWED_IMAGE_MIME_TYPES,
@@ -12,6 +13,7 @@ const uploadsRouter = Router();
 
 uploadsRouter.post(
     "/image",
+    authenticate,
     express.raw({
         type: [...ALLOWED_IMAGE_MIME_TYPES],
         limit: MAX_IMAGE_BYTES,
