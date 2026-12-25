@@ -417,6 +417,8 @@ async function buildRequestItems(rawItems: unknown): Promise<{
             actualWeightKg: null,
             recyclableWeightKg: null,
             nonRecyclableWeightKg: null,
+            recyclingCentre: null,
+            processingNotes: null,
             processingStatus: "PENDING",
         };
     });

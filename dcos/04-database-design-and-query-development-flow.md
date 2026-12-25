@@ -109,6 +109,8 @@ Only active areas are offered during Customer request creation.
       actualWeightKg: null,
       recyclableWeightKg: null,
       nonRecyclableWeightKg: null,
+      recyclingCentre: null,
+      processingNotes: null,
       processingStatus: "PENDING"
     }
   ],
@@ -157,22 +159,26 @@ Request indexes created at startup by `ensureRequestIndexes()` in `requests.mode
 {
   _id: ObjectId,
   requestId: ObjectId,
+  requestNumber: "GC-2026-...",
   customerId: "auth-adapter-user-id",
-  provider: "sslcommerz", // or stripe; choose one
-  providerSessionId: "provider-session-id",
-  providerTransactionId: null,
-  amountMinor: 11250,
+  provider: "stripe",
+  providerSessionId: "cs_test_...",     // Stripe Checkout Session id
+  providerTransactionId: null,          // Stripe PaymentIntent id after verified success
+  amountMinor: 11250,                   // BDT poisha = Math.round(finalFee * 100)
   currency: "BDT",
-  status: "PENDING", // PENDING | PAID | FAILED
+  status: "PENDING", // PENDING | PAID | FAILED (expired/failed sessions use FAILED + failureReason)
+  failureReason: null, // e.g. CHECKOUT_EXPIRED | ASYNC_PAYMENT_FAILED | DUPLICATE_PAYMENT
   idempotencyKey: "unique-server-generated-key",
+  checkoutUrl: null, // safe Stripe-hosted Checkout URL while session is open
+  expiresAt: null,
   verifiedAt: null,
-  providerPayloadSafe: null,
+  providerPayloadSafe: null, // only { paymentStatus, sessionStatus, mode }
   createdAt: new Date(),
   updatedAt: new Date()
 }
 ```
 
-Store only safe, necessary provider metadata. Do not store card details or secrets.
+Stripe Checkout runs in Sandbox/Test Mode only (`greencycle sandbox`); never store Live-mode secrets or switch currency from BDT. BDT is a two-decimal currency, so Stripe API requests use integer poisha (`Math.round(finalFee * 100)`) and lowercase `currency: "bdt"`, while project records keep `currency: "BDT"`. Store only safe, necessary provider metadata. Do not store card details, raw webhook bodies, or secrets. Webhook signature verification uses the environment-specific `STRIPE_WEBHOOK_SECRET` (local Stripe CLI secret locally vs deployed Dashboard endpoint secret after deployment); see `dcos/02-api-development-and-route-handling.md` section 8.
 
 ### 3.6 `notifications`
 
@@ -228,8 +234,10 @@ await db.collection("requests").createIndex({ status: 1, paymentStatus: 1, creat
 await db.collection("requests").createIndex({ "pickup.areaId": 1, createdAt: -1 });
 
 await db.collection("transactions").createIndex({ requestId: 1, createdAt: -1 });
-await db.collection("transactions").createIndex({ providerSessionId: 1 }, { unique: true, sparse: true });
+await db.collection("transactions").createIndex({ providerSessionId: 1 }, { unique: true, partialFilterExpression: { providerSessionId: { $type: "string" } } });
+await db.collection("transactions").createIndex({ providerTransactionId: 1 }, { unique: true, partialFilterExpression: { providerTransactionId: { $type: "string" } } });
 await db.collection("transactions").createIndex({ idempotencyKey: 1 }, { unique: true });
+await db.collection("transactions").createIndex({ requestId: 1 }, { unique: true, partialFilterExpression: { status: "PAID" } }); // one verified paid payment per request
 
 await db.collection("notifications").createIndex({ userId: 1, isRead: 1, createdAt: -1 });
 ```
@@ -436,7 +444,15 @@ In production, map this to a typed application error and return `409` for stale/
 - Collection uses one atomic conditional `findOneAndUpdate` matching `{ _id, assignedOperatorId, status: "SCHEDULED" }`, writes actual weights, `collectedAt`, proof/notes and backend-computed `finalFee = Σ(actualWeightKg × pricePerKgSnapshot)`, and sets status `AWAITING_PAYMENT`. A repeated submission cannot match the filter and returns `409`.
 - Approval/rejection/scheduling/cancellation/assignment all use conditional updates against the observed current status. `canTransitionRequestStatus()` in `requests.model.ts` is the single source of truth for allowed transitions.
 - Admin Operator assignment checks the `user` collection for `role: "operator"` and `isBlocked !== true`; only `APPROVED`/`SCHEDULED` requests can receive/replace an Operator.
-- Payments and Recycling own their own mutations of `paymentStatus`/`paidAt` and item recycling fields; the Requests module initializes `paymentStatus: "UNPAID"`, `processingStatus: "PENDING"` and leaves recycling fields `null`.
+- Payments owns `paymentStatus`/`paidAt` transitions; the Requests module initializes `paymentStatus: "UNPAID"`, `processingStatus: "PENDING"` and leaves recycling fields `null`. Recycling records are managed by the Recycling module against the same `requests` collection.
+
+### Recycling module implementation notes (implemented)
+
+- Reuses the existing `requests` collection; no separate recyclers/recycling collection or new indexes are added (existing `assignedOperatorId + status + createdAt` index covers assigned work queries).
+- Eligibility gate: assigned Operator (`assignedOperatorId`), `status: "PAID"`, and `paymentStatus: "PAID"`. `GET` may also read `COMPLETED` requests with `paymentStatus: "PAID"`. The module never writes `paymentStatus` or `paidAt`.
+- `PUT /api/recycling/:requestId` validates each submitted category against the request item's `actualWeightKg`, normalizes weights to 3 decimals, and compares integer thousandth-kg units so `recyclable + nonRecyclable === actualWeight`. It writes only the submitted items' `recyclableWeightKg`, `nonRecyclableWeightKg`, `recyclingCentre`, `processingNotes`, and `processingStatus: "PROCESSED"` using positional array filters; `actualWeightKg` and category snapshots remain untouched.
+- Concurrent/duplicate processing is blocked by a conditional update requiring `status: "PAID"`, `paymentStatus: "PAID"`, assignment, and each submitted item not already `PROCESSED`. Already-processed categories are rejected and concurrent changes return `409`.
+- `PATCH /api/recycling/:requestId/complete` revalidates all items are `PROCESSED` with balanced weights, then conditionally updates `status: "PAID" → "COMPLETED"` with `paymentStatus: "PAID"` and all-items-processed guards, setting `completedAt` and `updatedAt`. It cannot mark `PAID` or bypass payment.
 
 ## 8. Aggregation pipelines required by the assignment
 

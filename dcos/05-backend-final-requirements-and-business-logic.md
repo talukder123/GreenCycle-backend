@@ -12,7 +12,7 @@ As listed by the assignment:
 - MongoDB.
 - Mongoose.
 - Better Auth, MongoDB adapter, JWT integration and RBAC.
-- Exactly one payment gateway: SSLCommerz OR Stripe.
+- Stripe Checkout only in Sandbox/Test Mode (`greencycle sandbox`); do not switch to Live mode. BDT is the fixed project currency.
 - Google Gemini API or another suitable AI API.
 - Cloudinary or another suitable image-hosting service.
 
@@ -249,18 +249,21 @@ Final fee:
 
 ## 7. Payment gateway business logic
 
-- Configure exactly one gateway, SSLCommerz or Stripe.
-- Create payment session server-side using request ID, customer ID, final amount and currency.
-- Store a unique transaction record before redirect.
-- Verify webhook signature/authenticity.
-- Verify provider transaction ID, session/reference, amount, currency and expected status.
-- Process webhook idempotently; repeated events must not duplicate payment.
-- Use unique provider transaction/session identifiers and idempotency keys.
-- Never trust client callback parameters alone.
+- Use Stripe Checkout only, in Sandbox/Test Mode (`greencycle sandbox`); never switch to Live mode or change BDT.
+- Create Checkout Session server-side using request ID, customer ID, server-calculated `finalFee` and `BDT`; convert to Stripe integer minor units as `Math.round(finalFee * 100)` poisha and send lowercase `currency: "bdt"`. Never trust client amounts/currency.
+- Store a unique transaction record with idempotency key/provider session ID and safe metadata only.
+- Verify raw-body webhook signature using `STRIPE_WEBHOOK_SECRET` (local Stripe CLI secret locally; separate deployed Dashboard endpoint secret after deployment).
+- Verify provider session ID/metadata, PaymentIntent reference, amount, currency and expected paid status before updates.
+- Process webhook events idempotently with conditional updates; repeated events must not duplicate payment or downgrade `PAID`.
+- Handle `checkout.session.completed` (only when session `status === "complete"` and `payment_status === "paid"`), `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, and `checkout.session.expired`.
+- Use unique provider session/PaymentIntent identifiers, unique idempotency keys, and a unique partial index allowing only one `PAID` transaction per request.
+- Duplicate successful payment sessions are prevented by atomic request claims and the partial unique index; if two sessions both verify as paid, the duplicate is recorded/logged and **requires manual reconciliation/refund in Stripe Dashboard** (no automatic refunds).
+- Never trust client redirect/callback parameters alone; success/cancel redirects only navigate the UI, which polls server-confirmed status.
 - Do not allow amount changes from browser.
-- Never store card number, CVV or gateway secret in MongoDB.
-- Keep payment status separate from request status.
-- A failed attempt must not overwrite an already verified paid transaction.
+- Never store card number, CVV, raw webhook bodies, or gateway secrets in MongoDB/logs.
+- Keep payment status separate from request status; only verified successful payment webhook events set `paymentStatus: "PAID"` and request `status: "PAID"`.
+- A failed/expired attempt must not overwrite an already verified paid transaction; leave request `AWAITING_PAYMENT` with retryable payment state.
+- Local/deployed Stripe Sandbox setup, Stripe CLI usage, test card (`4242 4242 4242 4242`), and troubleshooting are in `dcos/02-api-development-and-route-handling.md` section 8.
 
 ## 8. AI assistant business logic
 

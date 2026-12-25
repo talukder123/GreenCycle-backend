@@ -229,7 +229,7 @@ Create body:
   - `AWAITING_PAYMENT → PAID`
   - `PAID → COMPLETED`
   - Terminal: `REJECTED`, `COMPLETED`, `CANCELLED`
-- Payment and recycling endpoints are not implemented here; `paymentStatus` and per-item recycling fields remain available for the Payments and Recycling modules. Notifications are also left for the Notifications module.
+- Payments endpoints are not implemented here; `paymentStatus` remains `UNPAID` until the Payments module confirms payment. Per-item recycling fields are initialized (`null`/`PENDING`) and are managed by the Recycling module under `/api/recycling` (section 3.8). Notifications are also left for the Notifications module.
 
 ### 3.6 Admin request management
 Admin request endpoints are implemented under `/api/requests` as documented in section 3.5 (`GET /api/requests`, `GET /api/requests/:id`, `PATCH /api/requests/:id/status`, `PATCH /api/requests/:id/assign`).
@@ -292,23 +292,67 @@ All endpoints require `Authorization: Bearer <JWT>` and `authenticate` + `author
 | GET | `/api/requests/assigned/:id` | Assigned Operator | Assigned request detail |
 | PATCH | `/api/requests/:id/schedule` | Assigned Operator | Save confirmed pickup date/time; status `SCHEDULED` |
 | PATCH | `/api/requests/:id/collection` | Assigned Operator | Record actual category weights, proof/notes, collectedAt; calculate final fee; status `AWAITING_PAYMENT` |
-| GET | `/api/operator/recycling` | Operator | Own eligible recycling work (future Recycling module) |
-| GET | `/api/operator/requests/:requestId/recycling` | Assigned Operator | Read category processing data (future) |
-| PUT | `/api/operator/requests/:requestId/recycling` | Assigned Operator | Save category recycling records (future) |
-| PATCH | `/api/operator/requests/:requestId/complete` | Assigned Operator | Complete after all category records processed (future) |
 
-### 3.9 Payments — choose one provider
+#### Recycling endpoints (implemented in `src/modules/recycling/`)
+
+Registered at `/api/recycling`. All endpoints require `Authorization: Bearer <JWT>`, `authorize("operator")`, and the request must have `assignedOperatorId === req.user.id` (otherwise `404`). Blocked accounts are rejected by `authenticate`.
 
 | Method | Endpoint | Access | Purpose |
 |---|---|---|---|
-| POST | `/payments/initiate` | Customer, own eligible request | Create payment session for final fee |
-| GET | `/payments/my` | Customer | Own payment history |
-| GET | `/payments/:paymentId` | Payment owner/Admin as permitted | Payment detail |
-| GET | `/payments/:paymentId/status` | Payment owner/Admin | Server-confirmed payment status |
-| POST | `/payments/webhook` | Gateway verification, not ordinary user JWT | Receive and verify provider event |
-| POST | `/payments/:paymentId/verify` | Secure provider return flow if required | Verify transaction directly with provider |
+| GET | `/api/recycling` | Operator | List assigned requests eligible for recycling (`status: "PAID"`, `paymentStatus: "PAID"`) |
+| GET | `/api/recycling/:requestId` | Assigned Operator | Read recycling data (allowed for `PAID` or `COMPLETED` requests with `paymentStatus: "PAID"`) |
+| PUT | `/api/recycling/:requestId` | Assigned Operator; request `PAID` + `paymentStatus: "PAID"` | Save per-category recycling records; marks submitted items `PROCESSED` |
+| PATCH | `/api/recycling/:requestId/complete` | Assigned Operator; request `PAID` + `paymentStatus: "PAID"` | Mark request `COMPLETED` only after every item is `PROCESSED` |
 
-Use SSLCommerz OR Stripe. Exact callback/webhook contract depends on the chosen provider. Webhook must verify provider authenticity and transaction data. Browser redirect is never proof of payment.
+`PUT /api/recycling/:requestId` body:
+```json
+{
+  "items": [
+    {
+      "categoryId": "24-hex-category-id",
+      "recyclableWeightKg": 3.2,
+      "nonRecyclableWeightKg": 0.8,
+      "recyclingCentre": "Optional recycling centre name",
+      "processingNotes": "Optional processing notes"
+    }
+  ]
+}
+```
+- One or more request items may be submitted. Every `categoryId` must belong to the request and must not already be `PROCESSED`; duplicate category submissions are rejected (`400`).
+- `recyclableWeightKg` and `nonRecyclableWeightKg` must be finite, non-negative numbers (max 10,000 kg each). Values are normalized to 3 decimals and validated using exact thousandth-kg comparison so floating-point error does not break:
+  `recyclableWeightKg + nonRecyclableWeightKg === actualWeightKg`.
+- `recyclingCentre` and `processingNotes` are optional strings (empty/null stored as `null`). `actualWeightKg` and category snapshots are never modified.
+- Each successful item is atomically updated via positional array filters, preserving other items and setting `processingStatus: "PROCESSED"` only after validation. A conditional filter re-verifies `status: "PAID"`, `paymentStatus: "PAID"`, assignment, and that each submitted item is not already processed, preventing duplicate/concurrent processing. Concurrent/stale submissions return `409`.
+- Requests in any other payment/status state return `409 Request is not eligible for recycling`.
+
+`PATCH /api/recycling/:requestId/complete`:
+- Requires every request item to have `processingStatus: "PROCESSED"` and a valid balanced pair (`recyclable + nonRecyclable === actualWeightKg`); otherwise `409 All request categories must be processed before completing`.
+- Uses a conditional `PAID → COMPLETED` update with `assignedOperatorId`, `paymentStatus: "PAID"`, and all-items-processed guards; sets `completedAt` and `updatedAt`. Repeated completion returns `409`.
+- The Recycling module never changes `paymentStatus`; `paymentStatus` remains `PAID`. Only the Payments module may set `PAID` after verification.
+
+### 3.9 Payments — Stripe Checkout (implemented in `src/modules/payments/`, Sandbox/Test Mode)
+
+Implemented in `src/modules/payments/` with raw-body webhook handling in `app.ts` before `express.json()`. Stripe Checkout runs in Sandbox/Test Mode (`greencycle sandbox`) only; never switch to Live mode or change BDT.
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| POST | `/api/payments/initiate` | Customer, own eligible `AWAITING_PAYMENT` request | Create Stripe Checkout Session using server-side `finalFee` in BDT; body `{ "requestId": "24-hex-request-id" }`; returns `201` with `paymentId`, `requestId`, `requestNumber`, `amountMinor`, `currency`, `status`, `checkoutUrl`, `sessionId`, `expiresAt` |
+| GET | `/api/payments/my` | Customer | Own payment history, paginated (`page`, `limit`, optional `status`) |
+| GET | `/api/payments/:paymentId` | Payment owner Customer or Admin | Safe payment detail |
+| GET | `/api/payments/:paymentId/status` | Payment owner Customer or Admin | Server-confirmed transaction/request payment status for redirect polling |
+| POST | `/api/payments/webhook` | Stripe signature verification only (no user JWT) | Receive raw-body Stripe event and update state idempotently |
+
+- Use **Stripe Checkout only**, in Sandbox/Test Mode (`greencycle sandbox`); never switch to Live mode or change project currency from BDT.
+- **Raw-body webhook requirement:** mount `POST /api/payments/webhook` with `express.raw({ type: "application/json" })` **before** `app.use(express.json())`. Verify `stripe-signature` using the environment-specific `STRIPE_WEBHOOK_SECRET` (local CLI secret locally; deployed Dashboard endpoint secret after deployment — never reuse one for the other).
+- **Amount/currency:** derive `amountMinor = Math.round(finalFee * 100)` from the request's server-calculated BDT `finalFee` (BDT is two-decimal; Stripe expects integer poisha and lowercase `currency: "bdt"`). Never trust client amounts, fees, currency, or status.
+- **State updates:** only verified successful webhook events (`checkout.session.completed` or `checkout.session.async_payment_succeeded`) with authoritative retrieved session `status: "complete"` **and** `payment_status: "paid"` may set transaction `status: "PAID"` plus request `paymentStatus: "PAID"` and request `status: "PAID"` (`AWAITING_PAYMENT → PAID`). Verify session ID/metadata/amount/currency and use idempotent conditional transitions/unique keys.
+- `checkout.session.expired` and `checkout.session.async_payment_failed` mark the transaction `FAILED` (with reason) and request `paymentStatus: "FAILED"` only when no paid attempt exists; request `status` remains `AWAITING_PAYMENT` so retry is possible. Never downgrade `PAID`.
+- **Stale pending recovery:** `POST /api/payments/initiate` inspects the latest `PENDING` transaction before rejecting with `409`. If a Stripe session exists and Stripe confirms it is expired or terminally failed (or the session is missing), the old transaction/request are conditionally reconciled to `FAILED` so a new attempt can start. Transactions/claims with no `providerSessionId` are cleared only after a 10-minute timeout. Open/processing sessions, or sessions already `complete` + `paid`, still block a new attempt (a paid session is reconciled to `PAID` and initiation returns `Request has already been paid`).
+- **Late success after FAILED:** if Stripe authoritatively confirms `complete` + `paid` for a previously `FAILED` transaction and no other `PAID` transaction exists for the request, the transaction/request are reconciled to `PAID`. If another `PAID` transaction exists, the unique partial index remains the final guard; the duplicate payment is logged with `reconciliationRequired: true` / `failureReason: "DUPLICATE_PAYMENT"` and **requires manual reconciliation/refund in Stripe Dashboard** (no automatic refunds are implemented).
+- **Consistency handling:** conditional update mismatches in verified payment success processing throw an explicit reconciliation error (`500`, Stripe retries) rather than silently acknowledging a paid event. Recoverable transaction/request updates remain idempotent for Stripe retries without requiring replica-set transactions.
+- **Client URL configuration:** in production, a missing `CLIENT_URL` fails with `503 Payment client URL is not configured.` rather than redirecting Checkout to localhost; local development may fall back to `http://localhost:3000`.
+- Browser success/cancel redirects are **not** proof of payment; the frontend result page only polls `GET /api/payments/:paymentId/status`. No client-triggered `/verify` route is needed for Stripe Checkout.
+- Local/deployed webhook setup, test cards, environment variables, and troubleshooting are documented in **Section 8** of this document.
 
 ### 3.10 Notifications, AI and uploads
 
@@ -436,3 +480,88 @@ export const create = async (req, res, next) => {
 - [ ] No secrets or internal stack traces returned.
 - [ ] Payment webhook is provider-verified and idempotent.
 - [ ] Workflow transitions reject invalid current states.
+
+## 8. Stripe Sandbox / Test Mode Testing & Deployment Guide
+
+**Scope/status:** The Payments module is implemented in `backend/src/modules/payments/` and registered at `/api/payments` with the raw webhook route mounted before global `express.json()`. Local and deployed Sandbox payment testing must still be performed; **deployed Sandbox payment testing has not been performed yet in this implementation task.** Do not switch to Live mode and do not change BDT.
+
+### 8.1 Environment variables
+
+**Local backend `.env`:**
+- `STRIPE_SECRET_KEY=sk_test_...` — Sandbox secret key from `greencycle sandbox`, Test Mode only.
+- `STRIPE_WEBHOOK_SECRET=whsec_...` — **local Stripe CLI listener secret** (see below), local development only.
+- `CLIENT_URL=http://localhost:3000` — local frontend origin for Checkout success/cancel URLs.
+- Existing `MONGODB_URI`, `DB_NAME`, and auth/JWT variables.
+
+**Deployed backend environment:**
+- `STRIPE_SECRET_KEY=sk_test_...` — same Sandbox/Test Mode secret key.
+- `STRIPE_WEBHOOK_SECRET=whsec_...` — signing secret from the **deployed Dashboard webhook endpoint**. Must be different from the local CLI secret; never deploy the local CLI secret for the deployed endpoint.
+- `CLIENT_URL=https://<deployed-frontend-domain>` — deployed frontend origin for Checkout success/cancel URLs.
+- Existing production-like database/auth variables.
+
+**Frontend:** `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_...` is public and may be used for future Stripe.js integration; hosted Checkout redirect does not require it. Never expose `STRIPE_SECRET_KEY` or `STRIPE_WEBHOOK_SECRET` in frontend code, logs, or Git.
+
+### 8.2 Local development workflow (Stripe CLI)
+
+1. Start the backend server (`cd backend && npm run dev`; default API port `5000`).
+2. In a separate terminal start the Stripe CLI listener and **keep it running** during local webhook testing:
+   ```bash
+   stripe listen --forward-to localhost:5000/api/payments/webhook
+   ```
+3. Copy the `whsec_...` signing secret printed by Stripe CLI into backend `.env` as `STRIPE_WEBHOOK_SECRET`.
+4. Restart the backend if `.env` changed.
+5. Start the frontend, initiate Pay Now for an eligible request, and complete Checkout with the test card below.
+6. Stripe CLI forwards webhook events to the local endpoint; verify the backend updates payment state only from the verified event.
+
+> The local CLI secret is for local forwarding only. Do not copy it to the deployed environment and do not use the deployed Dashboard secret for local CLI forwarding.
+
+### 8.3 Deployed Sandbox webhook workflow
+
+1. Open Stripe Dashboard and select the **`greencycle sandbox`** environment (not Live).
+2. Navigate to **Developers → Webhooks** and create a webhook endpoint:
+   ```text
+   https://<deployed-backend-domain>/api/payments/webhook
+   ```
+3. Subscribe the endpoint to:
+   - `checkout.session.completed`
+   - `checkout.session.expired`
+   - `checkout.session.async_payment_succeeded`
+   - `checkout.session.async_payment_failed`
+4. Copy the signing secret generated for this deployed endpoint.
+5. Configure it in the deployed backend environment as `STRIPE_WEBHOOK_SECRET`.
+6. Redeploy/restart the backend and ensure `STRIPE_SECRET_KEY` is from the same `greencycle sandbox` Test Mode environment.
+
+Stripe CLI is **not required** for deployed webhook delivery; Stripe delivers events directly to the public HTTPS endpoint. The endpoint must be reachable from Stripe over the public internet and the backend must mount it with raw JSON body handling before global `express.json()` once the Payments module is implemented.
+
+### 8.4 Stripe Sandbox test card
+
+Use only in Test Mode:
+- **Card number:** `4242 4242 4242 4242`
+- **Expiry:** any future date
+- **CVC:** any three digits
+- **ZIP/postal code:** any valid test postal code
+
+Test payments do not charge real money. The deployed backend must use Sandbox credentials (`sk_test_...`), the deployed webhook must belong to the same `greencycle sandbox` environment as that secret key, and Live credentials cannot be used with test cards. Never switch to Live mode for this project.
+
+### 8.5 Troubleshooting webhook errors
+
+| Symptom | Likely cause / fix |
+|---|---|
+| `400` signature verification failed | Wrong `STRIPE_WEBHOOK_SECRET` (local CLI secret vs deployed Dashboard secret mixed up), wrong webhook path, or raw body was consumed/modified. Ensure webhook route uses `express.raw({ type: "application/json" })` before `express.json()` and verify exact `stripe-signature` header. |
+| Local events not received | Backend not running, wrong port/forward URL, Stripe CLI stopped, or backend not restarted after changing `.env`. Keep `stripe listen --forward-to localhost:5000/api/payments/webhook` running. |
+| Deployed events not received | Endpoint URL is not public/HTTPS or path is wrong; webhook created in wrong environment (must be `greencycle sandbox`); events not subscribed; deployed `STRIPE_WEBHOOK_SECRET` still holds the local CLI secret. |
+| `500` webhook delivery / repeated retries | Check backend logs (never log secrets/raw body) and Stripe Dashboard → Webhooks delivery attempts. Fix transient DB/Stripe errors; Stripe retries until `2xx`. Handler must be idempotent so retries do not duplicate payment. |
+| Payment stays `PENDING` after test payment | Check webhook delivery and session metadata/amount/currency verification; confirm `checkout.session.completed` has session `status: "complete"` and `payment_status: "paid"` and matches stored transaction session/request/customer. |
+| Request stays `PENDING` after expiry/failure webhook missed | `POST /api/payments/initiate` inspects/reconciles stale pending sessions (expired/terminally failed/missing session, or no session after 10-minute timeout). If still blocked, replay the webhook from Stripe Dashboard or inspect the pending transaction/session. |
+| Duplicate payment / two successful sessions | Unique partial index allows one `PAID` transaction per request; duplicate is marked `DUPLICATE_PAYMENT` and logged with `reconciliationRequired: true`. Manually verify and refund in Stripe Dashboard; automatic refunds are not implemented. |
+| Stripe API currency/amount error | Confirm Sandbox key belongs to US `greencycle sandbox`, amount uses integer poisha from `Math.round(finalFee * 100)`, and fee is positive/meets Stripe minimum. Do not change BDT or switch to Live credentials. |
+
+### 8.6 Payment architecture verification checklist (after implementation)
+
+- [ ] Checkout Session created server-side from owned request's `finalFee` only, in `bdt` with integer poisha amount.
+- [ ] Raw-body webhook signature verified with the environment-specific `STRIPE_WEBHOOK_SECRET`.
+- [ ] Webhook verifies session ID/metadata, amount, currency, and paid status before updates.
+- [ ] Webhook processing is idempotent; duplicate/out-of-order events cannot double-apply or downgrade `PAID`.
+- [ ] Request `paymentStatus` and `status` become `PAID` only after a verified successful payment event; no redirect/query parameter can mark PAID.
+- [ ] Expired/failed sessions leave request `AWAITING_PAYMENT` and allow safe retry without overwriting paid transactions.
+- [ ] BDT remains the project currency; no Live mode credentials or secrets are committed.
