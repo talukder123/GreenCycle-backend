@@ -91,12 +91,12 @@ Category image is required. Price must be a non-negative/positive amount accordi
 
 Only active areas are offered during Customer request creation.
 
-### 3.4 `requests`
+### 3.4 `requests` (implemented)
 
 ```js
 {
   _id: ObjectId,
-  requestNumber: "GC-2026-000001",
+  requestNumber: "GC-2026-67ABC...",
   customerId: "auth-adapter-user-id",
   assignedOperatorId: "auth-adapter-user-id-or-null",
 
@@ -104,7 +104,7 @@ Only active areas are offered during Customer request creation.
     {
       categoryId: ObjectId,
       categoryNameSnapshot: "Plastic",
-      pricePerKgMinorSnapshot: 2500,
+      pricePerKgSnapshot: 25.5,
       estimatedWeightKg: 4.5,
       actualWeightKg: null,
       recyclableWeightKg: null,
@@ -129,8 +129,8 @@ Only active areas are offered during Customer request creation.
   collectionProofImageUrl: null,
   collectionNotes: null,
 
-  estimatedFeeMinor: 11250,
-  finalFeeMinor: null,
+  estimatedFee: 114.75,
+  finalFee: null,
   currency: "BDT",
 
   status: "REQUESTED",
@@ -147,7 +147,9 @@ Only active areas are offered during Customer request creation.
 }
 ```
 
-Snapshot category name and price on request creation so later Admin price changes do not rewrite historical requests. The example fee is illustrative only; calculate it on the server.
+The Categories module stores `pricePerKg` as a plain BDT number, so request snapshots use `pricePerKgSnapshot` and fee fields `estimatedFee`/`finalFee` are rounded to 2 decimals (no minor-unit conversion). `requestNumber` is generated as `GC-<year>-<uppercase ObjectId hex>` and protected by a unique index. Snapshot category name and price on request creation so later Admin price changes do not rewrite historical requests.
+
+Request indexes created at startup by `ensureRequestIndexes()` in `requests.model.ts`: `{ requestNumber: 1 }` unique, `{ customerId: 1, createdAt: -1 }`, `{ assignedOperatorId: 1, status: 1, createdAt: -1 }`, `{ status: 1, paymentStatus: 1, createdAt: -1 }`, and `{ "pickup.areaId": 1, createdAt: -1 }`.
 
 ### 3.5 `transactions`
 
@@ -426,6 +428,15 @@ if (result.modifiedCount !== 1) {
 ```
 
 In production, map this to a typed application error and return `409` for stale/invalid state.
+
+### Request module implementation notes
+
+- Ownership is enforced in every query: Customer filters include `customerId: req.user.id`; Operator filters include `assignedOperatorId: req.user.id`; Admin is unscoped. Non-owned/non-assigned IDs return `404` from scoped queries.
+- Creation validates active categories/area through their collections, snapshots `categoryNameSnapshot`/`pricePerKgSnapshot`/`areaNameSnapshot`, and computes `estimatedFee = Σ(estimatedWeightKg × category.pricePerKg)` on the server.
+- Collection uses one atomic conditional `findOneAndUpdate` matching `{ _id, assignedOperatorId, status: "SCHEDULED" }`, writes actual weights, `collectedAt`, proof/notes and backend-computed `finalFee = Σ(actualWeightKg × pricePerKgSnapshot)`, and sets status `AWAITING_PAYMENT`. A repeated submission cannot match the filter and returns `409`.
+- Approval/rejection/scheduling/cancellation/assignment all use conditional updates against the observed current status. `canTransitionRequestStatus()` in `requests.model.ts` is the single source of truth for allowed transitions.
+- Admin Operator assignment checks the `user` collection for `role: "operator"` and `isBlocked !== true`; only `APPROVED`/`SCHEDULED` requests can receive/replace an Operator.
+- Payments and Recycling own their own mutations of `paymentStatus`/`paidAt` and item recycling fields; the Requests module initializes `paymentStatus: "UNPAID"`, `processingStatus: "PENDING"` and leaves recycling fields `null`.
 
 ## 8. Aggregation pipelines required by the assignment
 

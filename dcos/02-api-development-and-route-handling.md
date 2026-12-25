@@ -153,26 +153,86 @@ Operator creation and management remain in the Operators module; this module doe
 | PATCH | `/admin/areas/:areaId` | Admin | Update/activate/deactivate |
 | DELETE | `/admin/areas/:areaId` | Admin | Delete only if unused |
 
-### 3.5 Customer requests
+### 3.5 Request management (implemented in `src/modules/requests/`)
 
+Registered at `/api/requests`. All endpoints require `Authorization: Bearer <JWT>` via `authenticate`; roles are enforced with `authorize(...)` and ownership/assignment is enforced in the service query.
+
+#### Customer endpoints
 | Method | Endpoint | Access | Purpose |
 |---|---|---|---|
-| POST | `/requests` | Customer | Create collection request |
-| GET | `/requests/my` | Customer | List own requests |
-| GET | `/requests/:requestId` | Owner Customer, assigned Operator or Admin | Role-safe details |
-| PATCH | `/requests/:requestId/cancel` | Owner Customer; eligible statuses | Cancel before collection starts |
+| POST | `/api/requests` | Customer | Create collection request |
+| GET | `/api/requests/my` | Customer | Paginated list of own requests |
+| GET | `/api/requests/:id` | Owner Customer, assigned Operator or Admin | Role-safe request details |
+| PATCH | `/api/requests/:id` | Owner Customer; status `REQUESTED` only | Update editable request details |
+| PATCH | `/api/requests/:id/cancel` | Owner Customer; `REQUESTED`, `APPROVED` or `SCHEDULED` | Cancel before collection |
 
-Create-request body should contain category IDs, estimated weights, optional description/image, pickup address, active area ID, preferred date/time and instructions. Customer ID, price snapshots, status and estimated fee are assigned by backend.
+Create body:
+```json
+{
+  "items": [
+    { "categoryId": "24-hex-category-id", "estimatedWeightKg": 4.5 }
+  ],
+  "pickup": {
+    "address": "Customer pickup address",
+    "areaId": "24-hex-area-id",
+    "preferredDate": "2026-12-30",
+    "preferredTimeSlot": "10:00-12:00",
+    "instructions": "Optional gate instructions"
+  },
+  "description": "Optional description",
+  "wasteImageUrl": "https://... or null"
+}
+```
+- Server validates at least one category (max 50, no duplicates), every category is active, the area exists and is active, positive estimated weights (max 10,000 kg each), a non-empty address, a valid non-past preferred date and a time slot.
+- `categoryNameSnapshot`, `pricePerKgSnapshot`, `areaNameSnapshot`, `customerId`, `requestNumber`, `status` (`REQUESTED`), `paymentStatus` (`UNPAID`) and fees are assigned by the backend. Client-supplied prices/status/customer IDs are ignored.
+- `PATCH /api/requests/:id` allows only `items`, `pickup` (address, areaId, preferredDate, preferredTimeSlot, instructions), `description` and `wasteImageUrl` while status is `REQUESTED`. Items/area are revalidated and `estimatedFee` is recalculated from current active category prices. Protected fields (status, customer, operator, fees, payment status, rejection, collection fields, timestamps) are rejected with `400 Protected request fields cannot be updated`.
+- `PATCH /api/requests/:id/cancel` conditionally updates the owned request and sets `status: "CANCELLED"`, `cancelledAt` and `updatedAt`; it returns `409` once collection has begun or the status changed concurrently.
+
+#### Admin endpoints
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/api/requests` | Admin | Search/filter/sort/paginate all requests |
+| GET | `/api/requests/:id` | Admin | Any request's full details |
+| PATCH | `/api/requests/:id/status` | Admin | Approve or reject a `REQUESTED` request |
+| PATCH | `/api/requests/:id/assign` | Admin | Assign/reassign an active Operator before collection |
+
+- `PATCH /:id/status` body: `{ "status": "APPROVED", "operatorId": "optional active operator id" }` or `{ "status": "REJECTED", "rejectionReason": "mandatory reason" }`. Only `REQUESTED → APPROVED` and `REQUESTED → REJECTED` are allowed. `operatorId`/`assignedOperatorId` is validated against the `user` collection (`role: "operator"`, not `isBlocked`).
+- `PATCH /:id/assign` body: `{ "operatorId": "24-hex-operator-user-id" }` (also accepts `assignedOperatorId`). Only allowed while status is `APPROVED` or `SCHEDULED`; validates the target is an active, unblocked Operator. Assigning the same Operator again is allowed; invalid/non-operator/blocked users return `400`.
+- Approving without an Operator is allowed; the separate assign endpoint completes assignment before scheduling/collection.
+
+#### Operator endpoints
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET | `/api/requests/assigned` | Operator | Paginated requests assigned to the authenticated Operator |
+| GET | `/api/requests/assigned/:id` | Assigned Operator | Assigned request details |
+| PATCH | `/api/requests/:id/schedule` | Assigned Operator; status `APPROVED` | Save pickup schedule; status becomes `SCHEDULED` |
+| PATCH | `/api/requests/:id/collection` | Assigned Operator; status `SCHEDULED` | Record actual weights/proof/notes; calculate final fee |
+
+- Schedule body: `{ "scheduledDate": "2026-12-31", "scheduledTimeSlot": "10:00-12:00" }`. Validates non-past date and non-empty time slot; saves `pickup.scheduledDate`, `pickup.scheduledTimeSlot`, sets `status: "SCHEDULED"` and `updatedAt`.
+- Collection body: `{ "items": [{ "categoryId": "24-hex", "actualWeightKg": 4.25 }], "collectionProofImageUrl": "https://...", "collectionNotes": "...", "collectedAt": "2026-12-31" }`.
+  - Every request item must appear exactly once; actual weights must be positive (max 10,000 kg each). `collectionProofImageUrl` is optional `http(s)` URL/`null`; notes optional; `collectedAt` defaults to now.
+  - Backend calculates `finalFee = Σ(actualWeightKg × pricePerKgSnapshot)` rounded to 2 decimals, saves `collectedAt`, and advances the request to `AWAITING_PAYMENT` (passing through the `COLLECTED` lifecycle step once fee calculation is ready).
+  - Atomic conditional update requires `assignedOperatorId === req.user.id` and current `status === "SCHEDULED"`, preventing duplicate collection submissions/weight manipulation. Repeated/stale submissions return `409`.
+
+#### List query parameters and response
+- `page` (default 1), `limit` (1-100, default 10), `status` (request status enum), `paymentStatus` (payment enum), `areaId` (ObjectId, matches `pickup.areaId`), `search` (request number, escaped regex, max 100 chars), `fromDate`/`toDate` (`createdAt` range), `sortBy` (`createdAt`, `updatedAt`, `preferredDate`), `sortOrder` (`asc`/`desc`, default `desc`).
+- List response data: `{ items, page, limit, totalItems, totalPages }`. Single-resource data is the request document.
+
+#### Fee and status rules
+- Estimated fee: `Σ(estimatedWeightKg × category.pricePerKg)` at creation time, rounded to 2 decimals; category name and price are snapshotted per item so later price changes do not rewrite history.
+- Final fee: `Σ(actualWeightKg × pricePerKgSnapshot)` rounded to 2 decimals; never accepted from the client.
+- Request statuses and transitions (centralized in `requests.model.ts`):
+  - `REQUESTED → APPROVED | REJECTED | CANCELLED`
+  - `APPROVED → SCHEDULED | CANCELLED`
+  - `SCHEDULED → COLLECTED | CANCELLED`
+  - `COLLECTED → AWAITING_PAYMENT`
+  - `AWAITING_PAYMENT → PAID`
+  - `PAID → COMPLETED`
+  - Terminal: `REJECTED`, `COMPLETED`, `CANCELLED`
+- Payment and recycling endpoints are not implemented here; `paymentStatus` and per-item recycling fields remain available for the Payments and Recycling modules. Notifications are also left for the Notifications module.
 
 ### 3.6 Admin request management
-
-| Method | Endpoint | Access | Purpose |
-|---|---|---|---|
-| GET | `/admin/requests` | Admin | Search/filter/sort/paginate all requests |
-| GET | `/admin/requests/:requestId` | Admin | Full administrative details |
-| PATCH | `/admin/requests/:requestId/approve` | Admin | Approve and assign active Operator |
-| PATCH | `/admin/requests/:requestId/reject` | Admin | Reject with mandatory reason |
-| PATCH | `/admin/requests/:requestId/assign` | Admin | Assign/reassign before collection begins |
+Admin request endpoints are implemented under `/api/requests` as documented in section 3.5 (`GET /api/requests`, `GET /api/requests/:id`, `PATCH /api/requests/:id/status`, `PATCH /api/requests/:id/assign`).
 
 ### 3.7 Operator management (implemented in `src/modules/operators/`)
 
@@ -228,14 +288,14 @@ All endpoints require `Authorization: Bearer <JWT>` and `authenticate` + `author
 
 | Method | Endpoint | Access | Purpose |
 |---|---|---|---|
-| GET | `/operator/requests` | Operator | Own assigned requests only |
-| GET | `/operator/requests/:requestId` | Assigned Operator | Assigned request detail |
-| PATCH | `/operator/requests/:requestId/schedule` | Assigned Operator | Save pickup schedule |
-| PATCH | `/operator/requests/:requestId/collection` | Assigned Operator | Record actual weights, proof and notes |
-| GET | `/operator/recycling` | Operator | Own eligible recycling work |
-| GET | `/operator/requests/:requestId/recycling` | Assigned Operator | Read category processing data |
-| PUT | `/operator/requests/:requestId/recycling` | Assigned Operator | Save category recycling records |
-| PATCH | `/operator/requests/:requestId/complete` | Assigned Operator | Complete after all category records processed |
+| GET | `/api/requests/assigned` | Operator | Own assigned requests only, paginated/filterable |
+| GET | `/api/requests/assigned/:id` | Assigned Operator | Assigned request detail |
+| PATCH | `/api/requests/:id/schedule` | Assigned Operator | Save confirmed pickup date/time; status `SCHEDULED` |
+| PATCH | `/api/requests/:id/collection` | Assigned Operator | Record actual category weights, proof/notes, collectedAt; calculate final fee; status `AWAITING_PAYMENT` |
+| GET | `/api/operator/recycling` | Operator | Own eligible recycling work (future Recycling module) |
+| GET | `/api/operator/requests/:requestId/recycling` | Assigned Operator | Read category processing data (future) |
+| PUT | `/api/operator/requests/:requestId/recycling` | Assigned Operator | Save category recycling records (future) |
+| PATCH | `/api/operator/requests/:requestId/complete` | Assigned Operator | Complete after all category records processed (future) |
 
 ### 3.9 Payments — choose one provider
 
