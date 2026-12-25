@@ -83,7 +83,7 @@ function toUserProfile(user: UserRecord): UserProfile {
     };
 }
 
-function validateName(value: unknown): string {
+export function validateName(value: unknown): string {
     if (typeof value !== "string" || value.trim().length === 0) {
         throw new Error("Full name is required.");
     }
@@ -97,7 +97,7 @@ function validateName(value: unknown): string {
     return name;
 }
 
-function validatePhone(value: unknown): string {
+export function validatePhone(value: unknown): string {
     if (typeof value !== "string") {
         throw new Error("Enter a valid phone number (10-15 digits).");
     }
@@ -117,7 +117,7 @@ function validatePhone(value: unknown): string {
     return phone;
 }
 
-function validateImage(value: unknown): string | null {
+export function validateImage(value: unknown): string | null {
     if (value === null) {
         return null;
     }

@@ -174,17 +174,55 @@ Create-request body should contain category IDs, estimated weights, optional des
 | PATCH | `/admin/requests/:requestId/reject` | Admin | Reject with mandatory reason |
 | PATCH | `/admin/requests/:requestId/assign` | Admin | Assign/reassign before collection begins |
 
-### 3.7 Operator management
+### 3.7 Operator management (implemented in `src/modules/operators/`)
 
 | Method | Endpoint | Access | Purpose |
 |---|---|---|---|
-| GET | `/admin/operators` | Admin | List Operators |
-| POST | `/admin/operators` | Admin | Create Operator account |
-| GET | `/admin/operators/:operatorId` | Admin | Operator details/statistics |
-| PATCH | `/admin/operators/:operatorId` | Admin | Update allowed details/active state |
-| DELETE | `/admin/operators/:operatorId` | Admin | Delete only if safe; otherwise deactivate |
+| GET | `/api/operators` | Admin | List Operators (registered `user` records with role `operator`) |
+| POST | `/api/operators` | Admin | Create Operator account |
+| GET | `/api/operators/:id` | Admin | Operator safe profile |
+| PATCH | `/api/operators/:id` | Admin | Update allowed details (`name`, `phone`, `image`, `isBlocked`) |
+| PATCH | `/api/operators/:id/status` | Admin | Activate/deactivate via `{ isBlocked: boolean }` |
 
-Only Admin can create Operator accounts. The request body must never be allowed to create an Admin account.
+All endpoints require `Authorization: Bearer <JWT>` and `authenticate` + `authorize("admin")`. Customers and Operators receive `403`.
+
+#### Operator creation flow and Better Auth integration
+- Request body: `{ "name": "Operator Name", "email": "operator@example.com", "phone": "+8801799009900", "password": "TemporaryPass1" }`.
+- Validate `name` (2-100 chars), unique `email` (valid, normalized lowercase), `phone` (10-15 digits with allowed separators), and temporary `password` (8-128 chars, at least one letter and one number).
+- Reject any client-supplied `role` field with `400 Role cannot be supplied by the client.` Role is never accepted from the client.
+- Check email uniqueness against the Better Auth `user` collection (case-insensitive) and return `409` if already in use.
+- The backend does not install or reimplement auth and does not hash passwords. It calls the existing Better Auth server endpoint `${BETTER_AUTH_URL}/api/auth/sign-up/email` so Better Auth creates the `user` and credential `account` records, hashes the password and validates its configured schema.
+- Because Better Auth's Admin plugin is not enabled in the existing configuration, the trusted backend then assigns the role server-side by updating the new user document in the `user` collection: `role: "operator"` and `updatedAt`. Better Auth's sign-up hook initially creates the account as `customer`; the backend promotion happens immediately after creation.
+- The auto-created Better Auth session is revoked with a best-effort server-side call to the existing `/api/auth/sign-out` endpoint using the returned session cookies. Neither the session token nor any auth payload is logged or returned to the client.
+- Success response `201`:
+```json
+{
+  "success": true,
+  "message": "Operator created successfully",
+  "data": {
+    "id": "auth-adapter-user-id",
+    "name": "Operator Name",
+    "email": "operator@example.com",
+    "phone": "+8801799009900",
+    "image": null,
+    "role": "operator",
+    "emailVerified": false,
+    "isBlocked": false,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  }
+}
+```
+- Error responses: `400` invalid input/client role, `401` unauthenticated, `403` non-admin, `409` duplicate email, `503` Better Auth service unavailable, `500` unexpected failure.
+
+#### Retrieval and updates
+- `GET /api/operators` returns safe profiles sorted by `createdAt` descending, filtered to `role: "operator"` only.
+- `GET /api/operators/:id` validates a 24-hex ObjectId and only matches documents whose role is `operator`; Admin/Customer records return `404 Operator not found`.
+- `GET` and update responses use the same safe profile shape shown above. Password hashes, tokens, sessions and account records are never returned.
+- `PATCH /api/operators/:id` accepts any subset of `name`, `phone`, `image` (`http(s)` URL or `null`) and `isBlocked`. Protected fields (`role`, `email`, `emailVerified`, `password`, IDs, timestamps) are rejected with `400`. The update is scoped to `role: "operator"` so Admin/Customer records cannot be modified; missing or non-operator targets return `404`.
+- `PATCH /api/operators/:id/status` requires `{ "isBlocked": true | false }`. `isBlocked: true` deactivates the Operator; `false` reactivates. The operation updates `isBlocked` and `updatedAt` only, and remains scoped to `role: "operator"`.
+- Deactivated (`isBlocked: true`) accounts are rejected by `authenticate` with `401 Account is unavailable.`, preventing protected Operator workflow actions while retaining historical assignment records.
+- Operator deletion is intentionally not implemented in this module; historical records should be preserved by deactivating instead.
 
 ### 3.8 Operator workflow
 

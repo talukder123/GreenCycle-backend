@@ -323,6 +323,50 @@ const updated = await db.collection("user").findOneAndUpdate(
 
 Do not modify Better Auth `session`, `account` or `verification` collections from the Users module. Never return password hashes, tokens or other auth records.
 
+### Operator management (implemented)
+
+Operators are Better Auth user records in the `user` collection with `role: "operator"`. Do not create a separate `operators` collection. Every Operator read/update query is scoped by role so Admin and Customer records cannot be modified accidentally:
+
+```js
+// List Operators
+await db.collection("user")
+  .find({ role: "operator" }, { projection: OPERATOR_PROFILE_PROJECTION })
+  .sort({ createdAt: -1 })
+  .toArray();
+
+// Read/update one Operator (never match Admin/Customer records)
+const filter = {
+  $and: [
+    { $or: [{ _id: new ObjectId(operatorId) }, { id: operatorId }] },
+    { role: "operator" }
+  ]
+};
+
+await db.collection("user").findOneAndUpdate(
+  filter,
+  {
+    $set: {
+      name,
+      phone,
+      image,
+      isBlocked,
+      updatedAt: new Date()
+    }
+  },
+  { returnDocument: "after", projection: OPERATOR_PROFILE_PROJECTION }
+);
+```
+
+`OPERATOR_PROFILE_PROJECTION` includes only safe fields: `_id`, `id`, `name`, `email`, `phone`, `image`, `role`, `emailVerified`, `isBlocked`, `createdAt`, `updatedAt`. Never return `account` password hashes, `session` tokens or the full user document.
+
+#### Operator creation and role assignment
+- Backend validates name, email, phone and temporary password and rejects any client-supplied `role`.
+- Email uniqueness is checked case-insensitively against `user`.
+- Account creation is performed by the existing Better Auth server endpoint `${BETTER_AUTH_URL}/api/auth/sign-up/email`. Better Auth creates the `user` record and credential `account` (hashed password) itself; the backend never hashes passwords or writes the `account`/`session` collections directly.
+- Because the Admin plugin is not enabled in the existing Better Auth configuration, the backend performs a trusted server-side promotion: it updates the newly created `user` document with `{ role: "operator", updatedAt: new Date() }`.
+- Better Auth's auto-created sign-up session is best-effort revoked through `/api/auth/sign-out`; session tokens are never logged or returned.
+- `isBlocked` is the existing documented status field on the user record. It defaults to absent/false. Setting `isBlocked: true` deactivates an Operator; `auth.middleware.ts` rejects blocked accounts with `401 Account is unavailable.`. Deactivate rather than delete Operators with historical assignments.
+
 ### Customer's own requests (ownership in query)
 
 ```js

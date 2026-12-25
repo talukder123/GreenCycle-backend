@@ -20,6 +20,7 @@ type UserDocument = {
     name?: unknown;
     email?: unknown;
     role?: unknown;
+    isBlocked?: unknown;
 };
 
 const BEARER_PATTERN = /^Bearer\s+(\S+)$/i;
@@ -132,6 +133,11 @@ export const authenticate: RequestHandler = async (
 
         if (!user) {
             sendUnauthorized(res, "User account no longer exists.");
+            return;
+        }
+
+        if (user.isBlocked) {
+            sendUnauthorized(res, "Account is unavailable.");
             return;
         }
 

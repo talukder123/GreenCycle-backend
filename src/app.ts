@@ -5,6 +5,7 @@ import categoriesRouter from "./modules/categories/categories.routes.js";
 import uploadsRouter from "./modules/uploads/uploads.routes.js";
 import areasRouter from "./modules/areas/areas.routes.js";
 import usersRouter from "./modules/users/users.routes.js";
+import operatorsRouter from "./modules/operators/operators.routes.js";
 
 const app = express();
 
@@ -21,6 +22,7 @@ app.use("/api/categories", categoriesRouter);
 app.use("/api/uploads", uploadsRouter);
 app.use("/api/areas", areasRouter);
 app.use("/api/users", usersRouter);
+app.use("/api/operators", operatorsRouter);
 
 app.get("/", (req, res) => {
     res.status(200).json({
