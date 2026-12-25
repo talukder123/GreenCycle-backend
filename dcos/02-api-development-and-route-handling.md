@@ -66,15 +66,64 @@ The route module should be the only place that connects a URL/method to its midd
 
 The assignment specifies functional requirements, not every exact URL. The following is a consistent implementation contract. Keep frontend calls aligned with the final backend route names.
 
-### 3.1 User profile
+### 3.1 User profile (implemented in `src/modules/users/`)
 
 | Method | Endpoint | Access | Purpose |
 |---|---|---|---|
-| GET | `/users/me` | Authenticated | Return current user's safe profile and role |
-| PATCH | `/users/me` | Authenticated | Update own editable profile |
-| GET | `/users/:userId` | Admin only, if needed | Read safe user details |
+| GET | `/users/me` | Authenticated (any role) | Return current user's safe profile and role |
+| PATCH | `/users/me` | Authenticated (any role) | Update own editable profile |
+| GET | `/users/:userId` | Admin only | Read safe user details |
 
-Better Auth handles sign-up, sign-in, Google OAuth, sign-out and JWT/session issuance.
+Better Auth handles sign-up, sign-in, Google OAuth, sign-out and JWT/session issuance. The Users module reads and updates the existing Better Auth `user` collection through the native MongoDB driver and does not create a separate auth system.
+
+#### `GET /users/me`
+- Requires `Authorization: Bearer <JWT>` (`authenticate`).
+- Looks up the user from the verified `req.user.id` and returns only safe profile fields from the `user` collection.
+- Success response `200`:
+```json
+{
+  "success": true,
+  "message": "Profile retrieved successfully",
+  "data": {
+    "id": "auth-adapter-user-id",
+    "name": "Example Customer",
+    "email": "customer@example.com",
+    "phone": "+8801799009900",
+    "image": null,
+    "role": "customer",
+    "emailVerified": false,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  }
+}
+```
+
+#### `PATCH /users/me`
+- Requires `Authorization: Bearer <JWT>` (`authenticate`). Always targets the authenticated user; a user cannot update another user's profile.
+- Editable request body fields (all optional, at least one required):
+```json
+{
+  "name": "Example Customer",
+  "phone": "+8801799009900",
+  "image": "https://example.com/avatar.jpg"
+}
+```
+- `name`: 2-100 characters after trimming.
+- `phone`: 10-15 digits, allowing spaces, dashes, parentheses and a leading `+`.
+- `image`: `http(s)` URL string or `null` to clear.
+- Protected fields (`role`, `email`, `emailVerified`, `password`, `id`, `_id`, `createdAt`, `updatedAt`) are rejected with `400`; unknown fields are ignored. A body with no editable fields returns `400`.
+- Updates only the whitelisted fields and sets `updatedAt`; `createdAt` and role are never changed.
+- Success response `200` returns the same safe profile envelope with message `Profile updated successfully`.
+- Error responses: `401` unauthenticated, `400` invalid input/protected field, `404` user not found, `500` database error.
+
+#### `GET /users/:userId`
+- Requires `Authorization: Bearer <JWT>` and role `admin` (`authenticate`, `authorize("admin")`).
+- `:userId` must be a valid 24-hex MongoDB ObjectId; otherwise `400 Invalid user ID`.
+- Reads the Better Auth user by ObjectId `_id` (or matching `id`) and returns the safe profile envelope with message `User retrieved successfully`.
+- Error responses: `401` unauthenticated, `403` non-admin, `400` invalid user ID, `404` user not found, `500` database error.
+- No password hashes, auth secrets, tokens, sessions or accounts are exposed in any response.
+
+Operator creation and management remain in the Operators module; this module does not implement Operator CRUD.
 
 ### 3.2 Public categories and areas
 

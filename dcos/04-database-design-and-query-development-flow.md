@@ -273,6 +273,56 @@ const categories = await db.collection("categories")
   .toArray();
 ```
 
+### Current user's safe profile (implemented)
+
+Users are stored in the Better Auth `user` collection. The backend resolves users by the adapter ID (`_id` as ObjectId, with a fallback for a string `id` field) and projects only safe profile fields. Never return the full document.
+
+```js
+const USER_PROFILE_PROJECTION = {
+  _id: 1,
+  id: 1,
+  name: 1,
+  email: 1,
+  phone: 1,
+  image: 1,
+  role: 1,
+  emailVerified: 1,
+  createdAt: 1,
+  updatedAt: 1
+};
+
+const profile = await db.collection("user").findOne(
+  { $or: [{ _id: new ObjectId(req.user.id) }, { id: req.user.id }] },
+  { projection: USER_PROFILE_PROJECTION }
+);
+```
+
+Admin `GET /users/:userId` uses the same safe projection after validating the 24-hex ObjectId parameter.
+
+### Update own editable profile (implemented)
+
+`PATCH /users/me` always scopes the update to the authenticated user and whitelists only `name`, `phone` and `image`. Protected fields such as `role`, `email`, `emailVerified`, `password`, IDs and timestamps are rejected. Apply `updatedAt` explicitly because the update bypasses the Better Auth API layer:
+
+```js
+const updated = await db.collection("user").findOneAndUpdate(
+  { $or: [{ _id: new ObjectId(req.user.id) }, { id: req.user.id }] },
+  {
+    $set: {
+      name,
+      phone,
+      image,
+      updatedAt: new Date()
+    }
+  },
+  {
+    returnDocument: "after",
+    projection: USER_PROFILE_PROJECTION
+  }
+);
+```
+
+Do not modify Better Auth `session`, `account` or `verification` collections from the Users module. Never return password hashes, tokens or other auth records.
+
 ### Customer's own requests (ownership in query)
 
 ```js
