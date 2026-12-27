@@ -96,14 +96,10 @@ type OperatorRequestRow = {
     id: string;
     requestNumber: string;
     customerName: string;
+    pickupAddress: string;
     status: RequestStatus;
     paymentStatus: PaymentStatus;
-    preferredDate: Date | null;
-    scheduledDate: Date | null;
-    estimatedFee: number;
-    finalFee: number | null;
-    collectedAt: Date | null;
-    createdAt: Date | null;
+    assignedDate: Date | null;
 };
 
 type AuthSignUpResult = {
@@ -565,12 +561,8 @@ export async function getAllOperators(): Promise<OperatorProfile[]> {
                                     {
                                         $and: [
                                             {
-                                                $eq: [
-                                                    {
-                                                        $type: "$items.actualWeightKg",
-                                                    },
-                                                    "number",
-                                                ],
+                                                $isNumber:
+                                                    "$items.actualWeightKg",
                                             },
                                             {
                                                 $gte: [
@@ -580,7 +572,15 @@ export async function getAllOperators(): Promise<OperatorProfile[]> {
                                             },
                                         ],
                                     },
-                                    "$items.actualWeightKg",
+                                    {
+                                        $convert: {
+                                            input:
+                                                "$items.actualWeightKg",
+                                            to: "double",
+                                            onError: 0,
+                                            onNull: 0,
+                                        },
+                                    },
                                     0,
                                 ],
                             },
@@ -591,18 +591,8 @@ export async function getAllOperators(): Promise<OperatorProfile[]> {
                                     {
                                         $and: [
                                             {
-                                                $eq: [
-                                                    "$items.processingStatus",
-                                                    "PROCESSED",
-                                                ],
-                                            },
-                                            {
-                                                $eq: [
-                                                    {
-                                                        $type: "$items.recyclableWeightKg",
-                                                    },
-                                                    "number",
-                                                ],
+                                                $isNumber:
+                                                    "$items.recyclableWeightKg",
                                             },
                                             {
                                                 $gte: [
@@ -612,7 +602,15 @@ export async function getAllOperators(): Promise<OperatorProfile[]> {
                                             },
                                         ],
                                     },
-                                    "$items.recyclableWeightKg",
+                                    {
+                                        $convert: {
+                                            input:
+                                                "$items.recyclableWeightKg",
+                                            to: "double",
+                                            onError: 0,
+                                            onNull: 0,
+                                        },
+                                    },
                                     0,
                                 ],
                             },
@@ -707,12 +705,8 @@ export async function getOperatorStats(
                                             {
                                                 $and: [
                                                     {
-                                                        $eq: [
-                                                            {
-                                                                $type: "$items.actualWeightKg",
-                                                            },
-                                                            "number",
-                                                        ],
+                                                        $isNumber:
+                                                            "$items.actualWeightKg",
                                                     },
                                                     {
                                                         $gte: [
@@ -722,7 +716,15 @@ export async function getOperatorStats(
                                                     },
                                                 ],
                                             },
-                                            "$items.actualWeightKg",
+                                            {
+                                                $convert: {
+                                                    input:
+                                                        "$items.actualWeightKg",
+                                                    to: "double",
+                                                    onError: 0,
+                                                    onNull: 0,
+                                                },
+                                            },
                                             0,
                                         ],
                                     },
@@ -733,18 +735,8 @@ export async function getOperatorStats(
                                             {
                                                 $and: [
                                                     {
-                                                        $eq: [
-                                                            "$items.processingStatus",
-                                                            "PROCESSED",
-                                                        ],
-                                                    },
-                                                    {
-                                                        $eq: [
-                                                            {
-                                                                $type: "$items.recyclableWeightKg",
-                                                            },
-                                                            "number",
-                                                        ],
+                                                        $isNumber:
+                                                            "$items.recyclableWeightKg",
                                                     },
                                                     {
                                                         $gte: [
@@ -754,7 +746,15 @@ export async function getOperatorStats(
                                                     },
                                                 ],
                                             },
-                                            "$items.recyclableWeightKg",
+                                            {
+                                                $convert: {
+                                                    input:
+                                                        "$items.recyclableWeightKg",
+                                                    to: "double",
+                                                    onError: 0,
+                                                    onNull: 0,
+                                                },
+                                            },
                                             0,
                                         ],
                                     },
@@ -828,6 +828,50 @@ export async function getOperatorAssignedRequests(
             },
         },
         {
+            $lookup: {
+                from: "notifications",
+                let: {
+                    requestId: "$_id",
+                    operatorId: "$assignedOperatorId",
+                },
+                pipeline: [
+                    {
+                        $match: {
+                            $expr: {
+                                $and: [
+                                    {
+                                        $eq: [
+                                            "$relatedRequestId",
+                                            "$$requestId",
+                                        ],
+                                    },
+                                    {
+                                        $eq: [
+                                            "$userId",
+                                            "$$operatorId",
+                                        ],
+                                    },
+                                    {
+                                        $in: [
+                                            "$type",
+                                            [
+                                                "REQUEST_ASSIGNED",
+                                                "REQUEST_REASSIGNED",
+                                            ],
+                                        ],
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                    { $sort: { createdAt: -1 } },
+                    { $limit: 1 },
+                    { $project: { createdAt: 1 } },
+                ],
+                as: "assignmentNotifications",
+            },
+        },
+        {
             $project: {
                 _id: 0,
                 id: { $toString: "$_id" },
@@ -845,22 +889,22 @@ export async function getOperatorAssignedRequests(
                         "",
                     ],
                 },
+                pickupAddress: {
+                    $ifNull: ["$pickup.address", ""],
+                },
                 status: "$status",
                 paymentStatus: "$paymentStatus",
-                preferredDate: {
-                    $ifNull: ["$pickup.preferredDate", null],
+                assignedDate: {
+                    $ifNull: [
+                        {
+                            $arrayElemAt: [
+                                "$assignmentNotifications.createdAt",
+                                0,
+                            ],
+                        },
+                        { $ifNull: ["$updatedAt", "$createdAt"] },
+                    ],
                 },
-                scheduledDate: {
-                    $ifNull: ["$pickup.scheduledDate", null],
-                },
-                estimatedFee: {
-                    $ifNull: ["$estimatedFee", 0],
-                },
-                finalFee: { $ifNull: ["$finalFee", null] },
-                collectedAt: {
-                    $ifNull: ["$collectedAt", null],
-                },
-                createdAt: { $ifNull: ["$createdAt", null] },
             },
         },
     ];

@@ -5,6 +5,7 @@ import {
     getStripeClient,
     getStripeWebhookSecret,
 } from "../../config/stripe.js";
+import * as notificationService from "../notifications/notifications.service.js";
 import {
     canTransitionRequestStatus,
     requests,
@@ -1288,6 +1289,16 @@ async function processPaymentSuccess(
             "Verified Stripe payment requires request reconciliation."
         );
     }
+
+    await notificationService.createNotifications([
+        {
+            userId: updatedRequest.customerId,
+            type: "PAYMENT_COMPLETED",
+            title: "Payment completed",
+            message: `Payment for request ${updatedRequest.requestNumber} has been completed.`,
+            relatedRequestId: updatedRequest._id,
+        },
+    ]);
 
     return { processed: true, reason: null };
 }

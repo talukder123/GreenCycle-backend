@@ -1,4 +1,4 @@
-import { ObjectId } from "mongodb";
+import { MongoServerError, ObjectId } from "mongodb";
 import {
     notifications,
     type CreateNotificationInput,
@@ -10,6 +10,8 @@ import {
 const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/i;
 const DEFAULT_PAGE_LIMIT = 20;
 const MAX_PAGE_LIMIT = 100;
+const CREATE_RETRY_ATTEMPTS = 3;
+const CREATE_RETRY_BASE_DELAY_MS = 100;
 
 type NotificationQuery = Record<string, unknown>;
 
@@ -87,6 +89,76 @@ function toNotificationDto(
     };
 }
 
+function isDuplicateKeyError(error: unknown): boolean {
+    return (
+        error instanceof MongoServerError && error.code === 11000
+    );
+}
+
+function buildNotificationDedupeKey(
+    input: CreateNotificationInput
+): string {
+    const relatedRequestKey =
+        input.relatedRequestId !== undefined &&
+        input.relatedRequestId !== null
+            ? input.relatedRequestId.toHexString()
+            : "none";
+
+    return `${input.userId}::${input.type}::${relatedRequestKey}`;
+}
+
+function delay(durationMs: number): Promise<void> {
+    return new Promise((resolve) => {
+        setTimeout(resolve, durationMs);
+    });
+}
+
+async function upsertNotification(
+    input: CreateNotificationInput,
+    createdAt: Date
+): Promise<void> {
+    const relatedRequestId = input.relatedRequestId ?? null;
+    const existingNotification = await notifications.findOne(
+        {
+            userId: input.userId,
+            type: input.type,
+            relatedRequestId,
+        },
+        { projection: { _id: 1 } }
+    );
+
+    if (existingNotification) {
+        return;
+    }
+
+    const dedupeKey = buildNotificationDedupeKey(input);
+    const document: NotificationDocument = {
+        _id: new ObjectId(),
+        userId: input.userId,
+        type: input.type,
+        title: input.title,
+        message: input.message,
+        relatedRequestId,
+        isRead: false,
+        createdAt,
+        dedupeKey,
+    };
+
+    try {
+        await notifications.updateOne(
+            { dedupeKey },
+            { $setOnInsert: document },
+            { upsert: true }
+        );
+    } catch (error) {
+        if (isDuplicateKeyError(error)) {
+            return;
+        }
+
+        throw error;
+    }
+}
+
 export async function createNotifications(
     inputs: CreateNotificationInput[]
 ): Promise<void> {
@@ -94,19 +166,36 @@ export async function createNotifications(
         return;
     }
 
-    const now = new Date();
-    const documents: NotificationDocument[] = inputs.map((input) => ({
-        _id: new ObjectId(),
-        userId: input.userId,
-        type: input.type,
-        title: input.title,
-        message: input.message,
-        relatedRequestId: input.relatedRequestId ?? null,
-        isRead: false,
-        createdAt: now,
-    }));
+    let lastError: unknown;
 
-    await notifications.insertMany(documents);
+    for (
+        let attempt = 0;
+        attempt < CREATE_RETRY_ATTEMPTS;
+        attempt += 1
+    ) {
+        try {
+            const createdAt = new Date();
+
+            await Promise.all(
+                inputs.map((input) =>
+                    upsertNotification(input, createdAt)
+                )
+            );
+            return;
+        } catch (error) {
+            lastError = error;
+
+            if (attempt < CREATE_RETRY_ATTEMPTS - 1) {
+                await delay(
+                    CREATE_RETRY_BASE_DELAY_MS * 2 ** attempt
+                );
+            }
+        }
+    }
+
+    throw lastError instanceof Error
+        ? lastError
+        : new Error("Failed to create notifications");
 }
 
 export async function getMyNotifications(
@@ -138,6 +227,19 @@ export async function getMyNotifications(
         totalItems,
         totalPages: totalItems === 0 ? 0 : Math.ceil(totalItems / limit),
     };
+}
+
+export async function getUnreadNotificationCount(
+    userId: string
+): Promise<number> {
+    if (typeof userId !== "string" || userId.trim().length === 0) {
+        throw new Error("Authentication is required.");
+    }
+
+    return notifications.countDocuments({
+        userId,
+        isRead: false,
+    });
 }
 
 export async function markNotificationRead(

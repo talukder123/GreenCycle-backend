@@ -22,14 +22,10 @@ export interface OperatorAssignedRequestSummary {
     id: string;
     requestNumber: string;
     customerName: string;
+    pickupAddress: string;
     status: RequestStatus;
     paymentStatus: PaymentStatus;
-    preferredDate: Date | null;
-    scheduledDate: Date | null;
-    estimatedFee: number;
-    finalFee: number | null;
-    collectedAt: Date | null;
-    createdAt: Date | null;
+    assignedDate: Date | null;
 }
 
 export interface OperatorProfile {

@@ -1066,6 +1066,32 @@ async function listRequests(
     };
 }
 
+async function getAdminUserIds(): Promise<string[]> {
+    const adminUsers = await users
+        .find(
+            { role: "admin" } as Filter<UserDocument>,
+            { projection: { id: 1, _id: 1 } }
+        )
+        .toArray();
+    const ids = new Set<string>();
+
+    for (const admin of adminUsers) {
+        const id =
+            typeof admin.id === "string" &&
+            admin.id.trim().length > 0
+                ? admin.id.trim()
+                : admin._id !== undefined && admin._id !== null
+                    ? String(admin._id)
+                    : "";
+
+        if (id.length > 0) {
+            ids.add(id);
+        }
+    }
+
+    return Array.from(ids);
+}
+
 export async function createRequest(
     customerId: string,
     requestData: CreateRequestInput
@@ -1122,6 +1148,18 @@ export async function createRequest(
     };
 
     await requests.insertOne(request);
+
+    const adminUserIds = await getAdminUserIds();
+
+    await notificationService.createNotifications(
+        adminUserIds.map((userId) => ({
+            userId,
+            type: "REQUEST_CREATED",
+            title: "New collection request",
+            message: `New collection request ${request.requestNumber} was submitted.`,
+            relatedRequestId: request._id,
+        }))
+    );
 
     return request;
 }
@@ -1623,6 +1661,16 @@ export async function schedulePickup(
         throw new Error("Request status changed. Please try again.");
     }
 
+    await notificationService.createNotifications([
+        {
+            userId: updatedRequest.customerId,
+            type: "PICKUP_SCHEDULED",
+            title: "Pickup scheduled",
+            message: `Pickup for request ${updatedRequest.requestNumber} has been scheduled.`,
+            relatedRequestId: updatedRequest._id,
+        },
+    ]);
+
     return updatedRequest;
 }
 
@@ -1778,6 +1826,16 @@ export async function recordCollection(
     if (!finalizedRequest) {
         throw new Error("Request status changed. Please try again.");
     }
+
+    await notificationService.createNotifications([
+        {
+            userId: finalizedRequest.customerId,
+            type: "WASTE_COLLECTED",
+            title: "Waste collected",
+            message: `Waste collection for request ${finalizedRequest.requestNumber} has been recorded.`,
+            relatedRequestId: finalizedRequest._id,
+        },
+    ]);
 
     return finalizedRequest;
 }

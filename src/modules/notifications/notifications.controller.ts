@@ -81,6 +81,38 @@ export async function getMyNotifications(
     }
 }
 
+export async function getUnreadNotificationCount(
+    req: Request,
+    res: Response
+): Promise<void> {
+    try {
+        if (!req.user) {
+            res.status(401).json({
+                success: false,
+                message: "Authentication is required.",
+            });
+            return;
+        }
+
+        const unreadCount =
+            await notificationService.getUnreadNotificationCount(
+                req.user.id
+            );
+
+        res.status(200).json({
+            success: true,
+            message: "Unread notification count retrieved successfully",
+            data: { unreadCount },
+        });
+    } catch (error) {
+        handleNotificationError(
+            error,
+            res,
+            "Failed to retrieve unread notification count"
+        );
+    }
+}
+
 export async function markNotificationRead(
     req: Request<NotificationIdParams>,
     res: Response

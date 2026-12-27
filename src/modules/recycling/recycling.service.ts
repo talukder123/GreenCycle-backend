@@ -9,6 +9,7 @@ import {
     type RequestDocument,
     type RequestItem,
 } from "../requests/requests.model.js";
+import * as notificationService from "../notifications/notifications.service.js";
 import {
     MAX_RECYCLING_WEIGHT_KG,
     RECYCLING_WEIGHT_PRECISION,
@@ -426,6 +427,16 @@ export async function completeRecyclingRequest(
     if (!updatedRequest) {
         throw new Error("Request status changed. Please try again.");
     }
+
+    await notificationService.createNotifications([
+        {
+            userId: updatedRequest.customerId,
+            type: "RECYCLING_COMPLETED",
+            title: "Recycling completed",
+            message: `Recycling for request ${updatedRequest.requestNumber} has been completed.`,
+            relatedRequestId: updatedRequest._id,
+        },
+    ]);
 
     return updatedRequest;
 }
