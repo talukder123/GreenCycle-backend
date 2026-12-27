@@ -1,0 +1,53 @@
+import type { RequestStatus } from "../requests/requests.model.js";
+
+export type AdminDashboardSummary = {
+    totalCustomers: number;
+    totalOperators: number;
+    totalCollectionRequests: number;
+    pendingRequests: number;
+    scheduledPickups: number;
+    completedRequests: number;
+    totalWasteCollectedKg: number;
+    totalRecycledWasteKg: number;
+    totalRevenue: number;
+};
+
+export type MonthlyCollectionRequestPoint = {
+    month: string;
+    count: number;
+};
+
+export type MonthlyRevenuePoint = {
+    month: string;
+    revenue: number;
+};
+
+export type WasteCategoryDistributionPoint = {
+    categoryId: string;
+    categoryName: string;
+    weightKg: number;
+};
+
+export type RecycledVsNonRecycledWastePoint = {
+    key: "recycled" | "nonRecycled";
+    label: string;
+    weightKg: number;
+};
+
+export type CollectionRequestStatusDistributionPoint = {
+    status: RequestStatus;
+    count: number;
+};
+
+export type AdminDashboardCharts = {
+    monthlyCollectionRequests: MonthlyCollectionRequestPoint[];
+    monthlyRevenue: MonthlyRevenuePoint[];
+    wasteCategoryDistribution: WasteCategoryDistributionPoint[];
+    recycledVsNonRecycledWaste: RecycledVsNonRecycledWastePoint[];
+    collectionRequestStatusDistribution: CollectionRequestStatusDistributionPoint[];
+};
+
+export type AdminDashboardData = {
+    summary: AdminDashboardSummary;
+    charts: AdminDashboardCharts;
+};

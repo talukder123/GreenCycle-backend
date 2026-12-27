@@ -9,6 +9,7 @@ import operatorsRouter from "./modules/operators/operators.routes.js";
 import requestsRouter from "./modules/requests/requests.routes.js";
 import recyclingRouter from "./modules/recycling/recycling.routes.js";
 import paymentsRouter from "./modules/payments/payments.routes.js";
+import dashboardRouter from "./modules/dashboard/dashboard.routes.js";
 import { handleStripeWebhook } from "./modules/payments/payments.controller.js";
 
 const app = express();
@@ -36,6 +37,7 @@ app.use("/api/operators", operatorsRouter);
 app.use("/api/requests", requestsRouter);
 app.use("/api/recycling", recyclingRouter);
 app.use("/api/payments", paymentsRouter);
+app.use("/api/dashboard", dashboardRouter);
 
 app.get("/", (req, res) => {
     res.status(200).json({
