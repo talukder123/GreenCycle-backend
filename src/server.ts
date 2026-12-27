@@ -5,6 +5,7 @@ import { connectToMongoDB } from "./config/database.js";
 import { ensureAreaIndexes } from "./modules/areas/areas.model.js";
 import { ensureRequestIndexes } from "./modules/requests/requests.model.js";
 import { ensurePaymentIndexes } from "./modules/payments/payments.model.js";
+import { ensureNotificationIndexes } from "./modules/notifications/notifications.model.js";
 
 const PORT = process.env.PORT || 5000;
 
@@ -14,6 +15,7 @@ async function startServer() {
         await ensureAreaIndexes();
         await ensureRequestIndexes();
         await ensurePaymentIndexes();
+        await ensureNotificationIndexes();
 
         app.listen(PORT, () => {
             console.log(`GreenCycle server running on port ${PORT}`);

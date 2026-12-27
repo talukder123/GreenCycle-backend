@@ -12,6 +12,12 @@ import {
     operators,
     type OperatorDocument,
 } from "../operators/operators.model.js";
+import { transactions } from "../payments/payments.model.js";
+import * as notificationService from "../notifications/notifications.service.js";
+import {
+    users,
+    type UserDocument,
+} from "../users/users.model.js";
 import {
     canTransitionRequestStatus,
     getCollectionFinalizationStatus,
@@ -19,6 +25,7 @@ import {
     PAYMENT_STATUSES,
     REQUEST_STATUSES,
     requests,
+    type AdminRequestListResult,
     type AssignOperatorInput,
     type AssignedOperatorSummary,
     type CollectionItemInput,
@@ -27,10 +34,12 @@ import {
     type PickupDetails,
     type PickupInput,
     type RecordCollectionInput,
+    type RequestCustomerSummary,
     type RequestDetails,
     type RequestDocument,
     type RequestItem,
     type RequestItemInput,
+    type RequestPaymentSummary,
     type RequestStatus,
     type SchedulePickupInput,
     type UpdateRequestInput,
@@ -312,7 +321,14 @@ async function resolveActiveArea(areaId: ObjectId): Promise<Area> {
     return area;
 }
 
-async function resolveActiveOperator(operatorId: string): Promise<void> {
+type ActiveOperatorInfo = {
+    id: string;
+    name: string;
+};
+
+async function resolveActiveOperator(
+    operatorId: string
+): Promise<ActiveOperatorInfo> {
     const objectId = new ObjectId(operatorId);
     const operator = await operators.findOne(
         {
@@ -326,12 +342,31 @@ async function resolveActiveOperator(operatorId: string): Promise<void> {
                 { role: "operator" },
             ],
         } as Filter<OperatorDocument>,
-        { projection: { _id: 1, isBlocked: 1 } }
+        {
+            projection: {
+                _id: 1,
+                id: 1,
+                name: 1,
+                isBlocked: 1,
+            },
+        }
     );
 
     if (!operator || operator.isBlocked) {
         throw new Error("Selected operator is invalid or unavailable");
     }
+
+    const id =
+        typeof operator.id === "string" && operator.id.length > 0
+            ? operator.id
+            : operator._id !== undefined && operator._id !== null
+                ? String(operator._id)
+                : operatorId;
+
+    return {
+        id,
+        name: typeof operator.name === "string" ? operator.name : "",
+    };
 }
 
 async function getAssignedOperatorSummary(
@@ -381,6 +416,197 @@ async function getAssignedOperatorSummary(
         id,
         name: typeof operator.name === "string" ? operator.name : "",
         phone: typeof operator.phone === "string" ? operator.phone : "",
+    };
+}
+
+function buildUserLookupFilter(
+    userId: string
+): Filter<UserDocument> {
+    const orClauses: Record<string, unknown>[] = [{ id: userId }];
+
+    if (OBJECT_ID_PATTERN.test(userId)) {
+        orClauses.push({ _id: new ObjectId(userId) });
+    } else {
+        orClauses.push({ _id: userId });
+    }
+
+    return { $or: orClauses } as Filter<UserDocument>;
+}
+
+function toCustomerSummary(
+    user: UserDocument,
+    fallbackId: string
+): RequestCustomerSummary {
+    const id =
+        typeof user.id === "string" && user.id.length > 0
+            ? user.id
+            : user._id !== undefined && user._id !== null
+                ? String(user._id)
+                : fallbackId;
+
+    return {
+        id,
+        name: typeof user.name === "string" ? user.name : "",
+        email: typeof user.email === "string" ? user.email : "",
+        phone: typeof user.phone === "string" ? user.phone : "",
+    };
+}
+
+async function getCustomerSummary(
+    customerId: string
+): Promise<RequestCustomerSummary | null> {
+    if (
+        typeof customerId !== "string" ||
+        customerId.trim().length === 0
+    ) {
+        return null;
+    }
+
+    const trimmedId = customerId.trim();
+    const user = await users.findOne(
+        buildUserLookupFilter(trimmedId),
+        {
+            projection: {
+                _id: 1,
+                id: 1,
+                name: 1,
+                email: 1,
+                phone: 1,
+            },
+        }
+    );
+
+    return user ? toCustomerSummary(user, trimmedId) : null;
+}
+
+async function getCustomerSummaries(
+    customerIds: string[]
+): Promise<Map<string, RequestCustomerSummary>> {
+    const uniqueIds = Array.from(
+        new Set(
+            customerIds
+                .filter(
+                    (id): id is string =>
+                        typeof id === "string" &&
+                        id.trim().length > 0
+                )
+                .map((id) => id.trim())
+        )
+    );
+    const summaries = new Map<string, RequestCustomerSummary>();
+
+    if (uniqueIds.length === 0) {
+        return summaries;
+    }
+
+    const orClauses: Record<string, unknown>[] = [];
+
+    for (const customerId of uniqueIds) {
+        orClauses.push({ id: customerId });
+
+        if (OBJECT_ID_PATTERN.test(customerId)) {
+            orClauses.push({ _id: new ObjectId(customerId) });
+        } else {
+            orClauses.push({ _id: customerId });
+        }
+    }
+
+    const matchedUsers = await users
+        .find({ $or: orClauses } as Filter<UserDocument>, {
+            projection: {
+                _id: 1,
+                id: 1,
+                name: 1,
+                email: 1,
+                phone: 1,
+            },
+        })
+        .toArray();
+
+    for (const user of matchedUsers) {
+        const summary = toCustomerSummary(user, "");
+
+        if (!summary.id) {
+            continue;
+        }
+
+        summaries.set(summary.id, summary);
+
+        if (typeof user.id === "string" && user.id.length > 0) {
+            summaries.set(user.id, summary);
+        }
+
+        if (user._id !== undefined && user._id !== null) {
+            summaries.set(String(user._id), summary);
+        }
+    }
+
+    return summaries;
+}
+
+async function findCustomerIdsByName(
+    search: string
+): Promise<string[]> {
+    const trimmed = search.trim();
+
+    if (trimmed.length === 0) {
+        return [];
+    }
+
+    const matchedUsers = await users
+        .find(
+            {
+                name: {
+                    $regex: escapeRegExp(trimmed),
+                    $options: "i",
+                },
+            } as Filter<UserDocument>,
+            { projection: { _id: 1, id: 1 } }
+        )
+        .toArray();
+    const ids = new Set<string>();
+
+    for (const user of matchedUsers) {
+        if (typeof user.id === "string" && user.id.length > 0) {
+            ids.add(user.id);
+        }
+
+        if (user._id !== undefined && user._id !== null) {
+            ids.add(String(user._id));
+        }
+    }
+
+    return Array.from(ids);
+}
+
+async function getRequestPaymentSummary(
+    requestId: ObjectId
+): Promise<RequestPaymentSummary | null> {
+    const paidTransaction = await transactions.findOne(
+        { requestId, status: "PAID" },
+        { sort: { verifiedAt: -1, createdAt: -1 } }
+    );
+    const transaction =
+        paidTransaction ??
+        (await transactions.findOne(
+            { requestId },
+            { sort: { createdAt: -1 } }
+        ));
+
+    if (!transaction) {
+        return null;
+    }
+
+    return {
+        paymentId: transaction._id.toHexString(),
+        provider: transaction.provider,
+        amountMinor: transaction.amountMinor,
+        currency: transaction.currency,
+        status: transaction.status,
+        failureReason: transaction.failureReason,
+        paymentIntentId: transaction.providerTransactionId,
+        verifiedAt: transaction.verifiedAt,
+        createdAt: transaction.createdAt,
     };
 }
 
@@ -590,6 +816,34 @@ async function buildPickupForUpdate(
     return updatedPickup;
 }
 
+function normalizeListQuery(rawQuery: unknown): RequestListQuery {
+    return rawQuery &&
+        typeof rawQuery === "object" &&
+        !Array.isArray(rawQuery)
+        ? (rawQuery as RequestListQuery)
+        : {};
+}
+
+function getSearchTerm(query: RequestListQuery): string | null {
+    const rawSearch = query.search;
+
+    if (rawSearch === undefined || rawSearch === "") {
+        return null;
+    }
+
+    if (typeof rawSearch !== "string") {
+        throw new Error("Invalid search filter");
+    }
+
+    const search = rawSearch.trim();
+
+    if (search.length > MAX_SEARCH_LENGTH) {
+        throw new Error("Search term is too long");
+    }
+
+    return search.length > 0 ? search : null;
+}
+
 function parsePagination(query: RequestListQuery): {
     page: number;
     limit: number;
@@ -628,7 +882,8 @@ function parsePagination(query: RequestListQuery): {
 
 function buildListFilter(
     baseFilter: Filter<RequestDocument>,
-    query: RequestListQuery
+    query: RequestListQuery,
+    customerSearchIds: string[] = []
 ): { filter: Filter<RequestDocument>; sortField: string; sortOrder: 1 | -1 } {
     const conditions: Filter<RequestDocument>[] = [];
 
@@ -669,26 +924,25 @@ function buildListFilter(
         conditions.push({ "pickup.areaId": areaId });
     }
 
-    const rawSearch = query.search;
+    const search = getSearchTerm(query);
 
-    if (rawSearch !== undefined && rawSearch !== "") {
-        if (typeof rawSearch !== "string") {
-            throw new Error("Invalid search filter");
-        }
+    if (search) {
+        const requestNumberCondition: Filter<RequestDocument> = {
+            requestNumber: {
+                $regex: escapeRegExp(search),
+                $options: "i",
+            },
+        };
 
-        const search = rawSearch.trim();
-
-        if (search.length > MAX_SEARCH_LENGTH) {
-            throw new Error("Search term is too long");
-        }
-
-        if (search.length > 0) {
+        if (customerSearchIds.length > 0) {
             conditions.push({
-                requestNumber: {
-                    $regex: escapeRegExp(search),
-                    $options: "i",
-                },
-            });
+                $or: [
+                    requestNumberCondition,
+                    { customerId: { $in: customerSearchIds } },
+                ],
+            } as Filter<RequestDocument>);
+        } else {
+            conditions.push(requestNumberCondition);
         }
     }
 
@@ -762,15 +1016,17 @@ function buildListFilter(
 
 async function listRequests(
     baseFilter: Filter<RequestDocument>,
-    rawQuery: unknown
+    rawQuery: unknown,
+    customerSearchIds: string[] = []
 ): Promise<RequestListResult> {
-    const query: RequestListQuery =
-        rawQuery && typeof rawQuery === "object" && !Array.isArray(rawQuery)
-            ? (rawQuery as RequestListQuery)
-            : {};
+    const query = normalizeListQuery(rawQuery);
 
     const { page, limit } = parsePagination(query);
-    const { filter, sortField, sortOrder } = buildListFilter(baseFilter, query);
+    const { filter, sortField, sortOrder } = buildListFilter(
+        baseFilter,
+        query,
+        customerSearchIds
+    );
 
     const [items, totalItems] = await Promise.all([
         requests
@@ -860,8 +1116,29 @@ export async function getMyRequests(
 
 export async function getAllRequests(
     query: unknown
-): Promise<RequestListResult> {
-    return listRequests({}, query);
+): Promise<AdminRequestListResult> {
+    const normalizedQuery = normalizeListQuery(query);
+    const searchTerm = getSearchTerm(normalizedQuery);
+    const customerSearchIds = searchTerm
+        ? await findCustomerIdsByName(searchTerm)
+        : [];
+    const result = await listRequests(
+        {},
+        normalizedQuery,
+        customerSearchIds
+    );
+    const customerSummaries = await getCustomerSummaries(
+        result.items.map((request) => request.customerId)
+    );
+
+    return {
+        ...result,
+        items: result.items.map((request) => ({
+            ...request,
+            customer:
+                customerSummaries.get(request.customerId) ?? null,
+        })),
+    };
 }
 
 export async function getAssignedRequests(
@@ -893,6 +1170,15 @@ export async function getRequestById(
     const assignedOperator = await getAssignedOperatorSummary(
         request.assignedOperatorId
     );
+
+    if (user.role === "admin") {
+        const [customer, payment] = await Promise.all([
+            getCustomerSummary(request.customerId),
+            getRequestPaymentSummary(request._id),
+        ]);
+
+        return { ...request, assignedOperator, customer, payment };
+    }
 
     return { ...request, assignedOperator };
 }
@@ -1091,34 +1377,55 @@ export async function updateRequestStatus(
             throw new Error("Request status changed. Please try again.");
         }
 
+        await notificationService.createNotifications([
+            {
+                userId: updatedRequest.customerId,
+                type: "REQUEST_REJECTED",
+                title: "Request rejected",
+                message: `Your collection request ${updatedRequest.requestNumber} was rejected. Reason: ${rejectionReason}`,
+                relatedRequestId: updatedRequest._id,
+            },
+        ]);
+
         return updatedRequest;
     }
 
-    const operatorId = parseOperatorIdValue(body);
-
-    if (operatorId) {
-        await resolveActiveOperator(operatorId);
-    }
-
-    const $set: Record<string, unknown> = {
-        status: "APPROVED",
-        rejectionReason: null,
-        updatedAt: new Date(),
-    };
-
-    if (operatorId) {
-        $set.assignedOperatorId = operatorId;
-    }
-
+    const operator = await resolveActiveOperator(
+        requireOperatorId(body)
+    );
     const updatedRequest = await requests.findOneAndUpdate(
         { _id: objectId, status: existingRequest.status },
-        { $set },
+        {
+            $set: {
+                status: "APPROVED",
+                rejectionReason: null,
+                assignedOperatorId: operator.id,
+                updatedAt: new Date(),
+            },
+        },
         { returnDocument: "after" }
     );
 
     if (!updatedRequest) {
         throw new Error("Request status changed. Please try again.");
     }
+
+    await notificationService.createNotifications([
+        {
+            userId: updatedRequest.customerId,
+            type: "REQUEST_APPROVED",
+            title: "Request approved",
+            message: `Your collection request ${updatedRequest.requestNumber} has been approved and assigned to ${operator.name || "a GreenCycle operator"}.`,
+            relatedRequestId: updatedRequest._id,
+        },
+        {
+            userId: operator.id,
+            type: "REQUEST_ASSIGNED",
+            title: "New request assigned",
+            message: `Collection request ${updatedRequest.requestNumber} has been approved and assigned to you.`,
+            relatedRequestId: updatedRequest._id,
+        },
+    ]);
 
     return updatedRequest;
 }
@@ -1134,9 +1441,9 @@ export async function assignOperator(
     }
 
     const body = assignData as Record<string, unknown>;
-    const operatorId = requireOperatorId(body);
-
-    await resolveActiveOperator(operatorId);
+    const operator = await resolveActiveOperator(
+        requireOperatorId(body)
+    );
 
     const existingRequest = await requests.findOne({ _id: objectId });
 
@@ -1151,11 +1458,23 @@ export async function assignOperator(
         throw new Error("Operator can only be assigned before collection begins");
     }
 
+    const currentOperator = await getAssignedOperatorSummary(
+        existingRequest.assignedOperatorId
+    );
+
+    if (currentOperator?.id === operator.id) {
+        throw new Error("Operator is already assigned to this request");
+    }
+
     const updatedRequest = await requests.findOneAndUpdate(
-        { _id: objectId, status: existingRequest.status },
+        {
+            _id: objectId,
+            status: existingRequest.status,
+            assignedOperatorId: existingRequest.assignedOperatorId,
+        },
         {
             $set: {
-                assignedOperatorId: operatorId,
+                assignedOperatorId: operator.id,
                 updatedAt: new Date(),
             },
         },
@@ -1163,8 +1482,25 @@ export async function assignOperator(
     );
 
     if (!updatedRequest) {
-        throw new Error("Request status changed. Please try again.");
+        throw new Error("Request assignment changed. Please try again.");
     }
+
+    await notificationService.createNotifications([
+        {
+            userId: updatedRequest.customerId,
+            type: "REQUEST_REASSIGNED",
+            title: "Request reassigned",
+            message: `Your collection request ${updatedRequest.requestNumber} has been reassigned to ${operator.name || "a GreenCycle operator"}.`,
+            relatedRequestId: updatedRequest._id,
+        },
+        {
+            userId: operator.id,
+            type: "REQUEST_REASSIGNED",
+            title: "Request reassigned to you",
+            message: `Collection request ${updatedRequest.requestNumber} has been reassigned to you.`,
+            relatedRequestId: updatedRequest._id,
+        },
+    ]);
 
     return updatedRequest;
 }

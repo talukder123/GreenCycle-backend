@@ -80,6 +80,8 @@ const CONFLICT_MESSAGES = new Set([
     "Request status changed. Please try again.",
     "Request status transition is not allowed",
     "Operator can only be assigned before collection begins",
+    "Operator is already assigned to this request",
+    "Request assignment changed. Please try again.",
     "Request is not eligible for scheduling",
     "Request is not eligible for collection",
 ]);

@@ -114,8 +114,41 @@ export type AssignedOperatorSummary = {
     phone: string;
 };
 
+export type RequestCustomerSummary = {
+    id: string;
+    name: string;
+    email: string;
+    phone: string;
+};
+
+export type RequestPaymentSummary = {
+    paymentId: string;
+    provider: "stripe";
+    amountMinor: number;
+    currency: "BDT";
+    status: "PENDING" | "PAID" | "FAILED";
+    failureReason: string | null;
+    paymentIntentId: string | null;
+    verifiedAt: Date | null;
+    createdAt: Date;
+};
+
 export type RequestDetails = RequestDocument & {
     assignedOperator: AssignedOperatorSummary | null;
+    customer?: RequestCustomerSummary | null;
+    payment?: RequestPaymentSummary | null;
+};
+
+export type AdminRequestListItem = RequestDocument & {
+    customer: RequestCustomerSummary | null;
+};
+
+export type AdminRequestListResult = {
+    items: AdminRequestListItem[];
+    page: number;
+    limit: number;
+    totalItems: number;
+    totalPages: number;
 };
 
 export type RequestItemInput = {
