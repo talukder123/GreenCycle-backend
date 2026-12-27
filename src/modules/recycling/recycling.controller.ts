@@ -20,6 +20,8 @@ const BAD_REQUEST_MESSAGES = new Set([
     "Recyclable and non-recyclable weights must equal actual collected weight",
     "Recycling centre must be a string",
     "Recycling centre is too long",
+    "Invalid recycling center ID",
+    "Selected recycling center is invalid or inactive",
     "Processing notes must be a string",
     "Processing notes are too long",
 ]);

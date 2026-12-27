@@ -67,6 +67,7 @@ export interface RequestItem {
     actualWeightKg: number | null;
     recyclableWeightKg: number | null;
     nonRecyclableWeightKg: number | null;
+    recyclingCenterId?: ObjectId | null;
     recyclingCentre?: string | null;
     processingNotes?: string | null;
     processingStatus: ItemProcessingStatus;

@@ -10,6 +10,7 @@ import {
     type RequestItem,
 } from "../requests/requests.model.js";
 import * as notificationService from "../notifications/notifications.service.js";
+import { recyclingCenters } from "../recyclingCenters/recyclingCenters.model.js";
 import {
     MAX_RECYCLING_WEIGHT_KG,
     RECYCLING_WEIGHT_PRECISION,
@@ -91,6 +92,70 @@ function parseOptionalText(
     return trimmed.length > 0 ? trimmed : null;
 }
 
+function parseOptionalRecyclingCenterId(
+    value: unknown
+): ObjectId | null {
+    if (value === undefined || value === null) {
+        return null;
+    }
+
+    if (typeof value !== "string") {
+        throw new Error("Invalid recycling center ID");
+    }
+
+    const trimmed = value.trim();
+
+    if (trimmed.length === 0) {
+        return null;
+    }
+
+    if (!OBJECT_ID_PATTERN.test(trimmed)) {
+        throw new Error("Invalid recycling center ID");
+    }
+
+    return new ObjectId(trimmed);
+}
+
+async function applyRecyclingCenterSelections(
+    items: NormalizedRecyclingItem[]
+): Promise<void> {
+    const centerIds = items.flatMap((item) =>
+        item.recyclingCenterId ? [item.recyclingCenterId] : []
+    );
+
+    if (centerIds.length === 0) {
+        return;
+    }
+
+    const selectedCenters = await recyclingCenters
+        .find({ _id: { $in: centerIds }, isActive: true })
+        .toArray();
+    const centersById = new Map(
+        selectedCenters.map((center) => [
+            center._id.toHexString(),
+            center,
+        ])
+    );
+
+    for (const item of items) {
+        if (!item.recyclingCenterId) {
+            continue;
+        }
+
+        const center = centersById.get(
+            item.recyclingCenterId.toHexString()
+        );
+
+        if (!center) {
+            throw new Error(
+                "Selected recycling center is invalid or inactive"
+            );
+        }
+
+        item.recyclingCentre = center.name;
+    }
+}
+
 function parseRecyclingItems(rawItems: unknown): NormalizedRecyclingItem[] {
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
         throw new Error("At least one recycling item is required");
@@ -133,6 +198,9 @@ function parseRecyclingItems(rawItems: unknown): NormalizedRecyclingItem[] {
                 "Recycling centre must be a string",
                 MAX_CENTRE_LENGTH,
                 "Recycling centre is too long"
+            ),
+            recyclingCenterId: parseOptionalRecyclingCenterId(
+                item.recyclingCenterId
             ),
             processingNotes: parseOptionalText(
                 item.processingNotes,
@@ -301,6 +369,8 @@ export async function saveRecyclingRecords(
         }
     }
 
+    await applyRecyclingCenterSelections(items);
+
     const updateSet: Record<string, unknown> = {
         updatedAt: new Date(),
     };
@@ -316,6 +386,8 @@ export async function saveRecyclingRecords(
             item.nonRecyclableWeightKg;
         updateSet[`items.$[${identifier}].recyclingCentre`] =
             item.recyclingCentre;
+        updateSet[`items.$[${identifier}].recyclingCenterId`] =
+            item.recyclingCenterId;
         updateSet[`items.$[${identifier}].processingNotes`] =
             item.processingNotes;
         updateSet[`items.$[${identifier}].processingStatus`] = "PROCESSED";

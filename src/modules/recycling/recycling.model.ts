@@ -18,6 +18,7 @@ export type RecyclingItemInput = {
     recyclableWeightKg: number;
     nonRecyclableWeightKg: number;
     recyclingCentre?: string | null;
+    recyclingCenterId?: string | null;
     processingNotes?: string | null;
 };
 
@@ -30,5 +31,6 @@ export type NormalizedRecyclingItem = {
     recyclableWeightKg: number;
     nonRecyclableWeightKg: number;
     recyclingCentre: string | null;
+    recyclingCenterId: ObjectId | null;
     processingNotes: string | null;
 };
