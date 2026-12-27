@@ -30,6 +30,10 @@ import {
     type AssignedOperatorSummary,
     type CollectionItemInput,
     type CreateRequestInput,
+    type OperatorAssignedRequestDetails,
+    type OperatorAssignedRequestListResult,
+    type OperatorCustomerSummary,
+    type OperatorRequestDetails,
     type PaymentStatus,
     type PickupDetails,
     type PickupInput,
@@ -477,6 +481,21 @@ async function getCustomerSummary(
     );
 
     return user ? toCustomerSummary(user, trimmedId) : null;
+}
+
+async function getOperatorCustomerSummary(
+    customerId: string
+): Promise<OperatorCustomerSummary | null> {
+    const customer = await getCustomerSummary(customerId);
+
+    if (!customer) {
+        return null;
+    }
+
+    return {
+        name: customer.name,
+        phone: customer.phone,
+    };
 }
 
 async function getCustomerSummaries(
@@ -1144,14 +1163,38 @@ export async function getAllRequests(
 export async function getAssignedRequests(
     operatorId: string,
     query: unknown
-): Promise<RequestListResult> {
-    return listRequests({ assignedOperatorId: operatorId }, query);
+): Promise<OperatorAssignedRequestListResult> {
+    const result = await listRequests(
+        { assignedOperatorId: operatorId },
+        query
+    );
+    const customerSummaries = await getCustomerSummaries(
+        result.items.map((request) => request.customerId)
+    );
+
+    return {
+        ...result,
+        items: result.items.map((request) => {
+            const customer =
+                customerSummaries.get(request.customerId) ?? null;
+
+            return {
+                ...request,
+                customer: customer
+                    ? {
+                          name: customer.name,
+                          phone: customer.phone,
+                      }
+                    : null,
+            };
+        }),
+    };
 }
 
 export async function getRequestById(
     requestId: string,
     user: AuthenticatedUser
-): Promise<RequestDetails> {
+): Promise<RequestDetails | OperatorRequestDetails> {
     const objectId = parseRequestId(requestId);
 
     const filter: Filter<RequestDocument> =
@@ -1180,13 +1223,21 @@ export async function getRequestById(
         return { ...request, assignedOperator, customer, payment };
     }
 
+    if (user.role === "operator") {
+        const customer = await getOperatorCustomerSummary(
+            request.customerId
+        );
+
+        return { ...request, assignedOperator, customer };
+    }
+
     return { ...request, assignedOperator };
 }
 
 export async function getAssignedRequestById(
     requestId: string,
     operatorId: string
-): Promise<RequestDocument> {
+): Promise<OperatorAssignedRequestDetails> {
     const objectId = parseRequestId(requestId);
     const request = await requests.findOne({
         _id: objectId,
@@ -1197,7 +1248,11 @@ export async function getAssignedRequestById(
         throw new Error("Request not found");
     }
 
-    return request;
+    const customer = await getOperatorCustomerSummary(
+        request.customerId
+    );
+
+    return { ...request, customer };
 }
 
 export async function updateRequest(

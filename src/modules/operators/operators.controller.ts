@@ -63,6 +63,17 @@ function handleOperatorError(
 
         if (
             error.message ===
+            "Operator has existing collection records and cannot be deleted. Deactivate the operator instead."
+        ) {
+            res.status(409).json({
+                success: false,
+                message: error.message,
+            });
+            return;
+        }
+
+        if (
+            error.message ===
             "Authentication service is temporarily unavailable."
         ) {
             res.status(503).json({
@@ -168,5 +179,63 @@ export async function updateOperatorStatus(
         });
     } catch (error) {
         handleOperatorError(error, res, "Failed to update operator status");
+    }
+}
+
+export async function getOperatorStats(
+    req: Request<OperatorIdParams>,
+    res: Response
+): Promise<void> {
+    try {
+        const stats = await operatorService.getOperatorStats(
+            req.params.id
+        );
+
+        res.status(200).json({
+            success: true,
+            message: "Operator statistics retrieved successfully",
+            data: stats,
+        });
+    } catch (error) {
+        handleOperatorError(error, res, "Failed to retrieve operator statistics");
+    }
+}
+
+export async function getOperatorAssignedRequests(
+    req: Request<OperatorIdParams>,
+    res: Response
+): Promise<void> {
+    try {
+        const requests =
+            await operatorService.getOperatorAssignedRequests(
+                req.params.id
+            );
+
+        res.status(200).json({
+            success: true,
+            message: "Operator requests retrieved successfully",
+            data: requests,
+        });
+    } catch (error) {
+        handleOperatorError(error, res, "Failed to retrieve operator requests");
+    }
+}
+
+export async function deleteOperator(
+    req: Request<OperatorIdParams>,
+    res: Response
+): Promise<void> {
+    try {
+        const result = await operatorService.deleteOperator(
+            req.params.id
+        );
+
+        res.status(200).json({
+            success: true,
+            message: "Operator deleted successfully",
+            data: result,
+        });
+    } catch (error) {
+        handleOperatorError(error, res, "Failed to delete operator");
     }
 }

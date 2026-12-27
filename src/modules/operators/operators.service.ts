@@ -1,5 +1,12 @@
-import { ObjectId, type Filter } from "mongodb";
+import { ObjectId, type Document, type Filter } from "mongodb";
 import { BETTER_AUTH_URL } from "../../config/auth.js";
+import { db } from "../../config/database.js";
+import {
+    requests,
+    type PaymentStatus,
+    type RequestDocument,
+    type RequestStatus,
+} from "../requests/requests.model.js";
 import { users } from "../users/users.model.js";
 import {
     validateImage,
@@ -9,6 +16,8 @@ import {
 import {
     operators,
     type CreateOperatorInput,
+    type OperatorAssignedRequestSummary,
+    type OperatorCollectionStats,
     type OperatorDocument,
     type OperatorProfile,
     type UpdateOperatorInput,
@@ -19,6 +28,7 @@ const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/i;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PASSWORD_MIN_LENGTH = 8;
 const PASSWORD_MAX_LENGTH = 128;
+const WEIGHT_PRECISION = 3;
 
 const BETTER_AUTH_ORIGIN = new URL(BETTER_AUTH_URL).origin;
 const BETTER_AUTH_SIGN_UP_URL = `${BETTER_AUTH_URL}/api/auth/sign-up/email`;
@@ -50,6 +60,51 @@ const OPERATOR_PROJECTION = {
 } as const;
 
 type OperatorRecord = OperatorDocument & { _id?: unknown };
+
+type ResolvedOperator = {
+    record: OperatorRecord;
+    profile: OperatorProfile;
+    candidateIds: string[];
+};
+
+type OperatorCountRow = {
+    _id: string;
+    total: number;
+    completed: number;
+    paid: number;
+};
+
+type OperatorWeightRow = {
+    _id: string;
+    collected: number;
+    recycled: number;
+};
+
+type OperatorStatsFacetRow = {
+    totals: {
+        totalAssignedRequests: number;
+        completedRequests: number;
+        paidRequests: number;
+    }[];
+    weights: {
+        totalCollectedWeightKg: number;
+        totalRecycledWeightKg: number;
+    }[];
+};
+
+type OperatorRequestRow = {
+    id: string;
+    requestNumber: string;
+    customerName: string;
+    status: RequestStatus;
+    paymentStatus: PaymentStatus;
+    preferredDate: Date | null;
+    scheduledDate: Date | null;
+    estimatedFee: number;
+    finalFee: number | null;
+    collectedAt: Date | null;
+    createdAt: Date | null;
+};
 
 type AuthSignUpResult = {
     userId: string;
@@ -107,6 +162,103 @@ function toOperatorProfile(user: OperatorRecord): OperatorProfile {
         isBlocked: user.isBlocked === true,
         createdAt: user.createdAt instanceof Date ? user.createdAt : null,
         updatedAt: user.updatedAt instanceof Date ? user.updatedAt : null,
+    };
+}
+
+function roundWeight(value: unknown): number {
+    const weight =
+        typeof value === "number" && Number.isFinite(value)
+            ? value
+            : 0;
+
+    if (weight <= 0) {
+        return 0;
+    }
+
+    return (
+        Math.round(
+            (weight + Number.EPSILON) * 10 ** WEIGHT_PRECISION
+        ) / 10 ** WEIGHT_PRECISION
+    );
+}
+
+function getOperatorCandidateIds(
+    record: OperatorRecord,
+    profile: OperatorProfile
+): string[] {
+    const ids = new Set<string>();
+
+    if (profile.id.trim().length > 0) {
+        ids.add(profile.id.trim());
+    }
+
+    if (typeof record.id === "string" && record.id.trim().length > 0) {
+        ids.add(record.id.trim());
+    }
+
+    if (record._id !== undefined && record._id !== null) {
+        ids.add(String(record._id));
+    }
+
+    return Array.from(ids);
+}
+
+async function resolveOperator(
+    id: string
+): Promise<ResolvedOperator> {
+    const objectId = parseOperatorId(id);
+    const record = await operators.findOne(
+        buildOperatorFilter(objectId.toHexString()),
+        { projection: OPERATOR_PROJECTION }
+    );
+
+    if (!record) {
+        throw new Error("Operator not found");
+    }
+
+    const profile = toOperatorProfile(record);
+
+    return {
+        record,
+        profile,
+        candidateIds: getOperatorCandidateIds(record, profile),
+    };
+}
+
+function buildStatsFromRows(
+    candidateIds: string[],
+    countByAssignedId: Map<string, OperatorCountRow>,
+    weightByAssignedId: Map<string, OperatorWeightRow>
+): OperatorCollectionStats {
+    let totalAssignedRequests = 0;
+    let completedRequests = 0;
+    let paidRequests = 0;
+    let totalCollectedWeightKg = 0;
+    let totalRecycledWeightKg = 0;
+
+    for (const id of candidateIds) {
+        const counts = countByAssignedId.get(id);
+
+        if (counts) {
+            totalAssignedRequests += counts.total;
+            completedRequests += counts.completed;
+            paidRequests += counts.paid;
+        }
+
+        const weights = weightByAssignedId.get(id);
+
+        if (weights) {
+            totalCollectedWeightKg += weights.collected;
+            totalRecycledWeightKg += weights.recycled;
+        }
+    }
+
+    return {
+        totalAssignedRequests,
+        completedRequests,
+        paidRequests,
+        totalCollectedWeightKg: roundWeight(totalCollectedWeightKg),
+        totalRecycledWeightKg: roundWeight(totalRecycledWeightKg),
     };
 }
 
@@ -357,7 +509,365 @@ export async function getAllOperators(): Promise<OperatorProfile[]> {
         .sort({ createdAt: -1 })
         .toArray();
 
-    return operatorList.map(toOperatorProfile);
+    const [countRows, weightRows] = await Promise.all([
+        requests
+            .aggregate<OperatorCountRow>([
+                {
+                    $match: {
+                        assignedOperatorId: { $type: "string" },
+                    },
+                },
+                {
+                    $group: {
+                        _id: "$assignedOperatorId",
+                        total: { $sum: 1 },
+                        completed: {
+                            $sum: {
+                                $cond: [
+                                    { $eq: ["$status", "COMPLETED"] },
+                                    1,
+                                    0,
+                                ],
+                            },
+                        },
+                        paid: {
+                            $sum: {
+                                $cond: [
+                                    {
+                                        $eq: [
+                                            "$paymentStatus",
+                                            "PAID",
+                                        ],
+                                    },
+                                    1,
+                                    0,
+                                ],
+                            },
+                        },
+                    },
+                },
+            ])
+            .toArray(),
+        requests
+            .aggregate<OperatorWeightRow>([
+                {
+                    $match: {
+                        assignedOperatorId: { $type: "string" },
+                    },
+                },
+                { $unwind: "$items" },
+                {
+                    $group: {
+                        _id: "$assignedOperatorId",
+                        collected: {
+                            $sum: {
+                                $cond: [
+                                    {
+                                        $and: [
+                                            {
+                                                $eq: [
+                                                    {
+                                                        $type: "$items.actualWeightKg",
+                                                    },
+                                                    "number",
+                                                ],
+                                            },
+                                            {
+                                                $gte: [
+                                                    "$items.actualWeightKg",
+                                                    0,
+                                                ],
+                                            },
+                                        ],
+                                    },
+                                    "$items.actualWeightKg",
+                                    0,
+                                ],
+                            },
+                        },
+                        recycled: {
+                            $sum: {
+                                $cond: [
+                                    {
+                                        $and: [
+                                            {
+                                                $eq: [
+                                                    "$items.processingStatus",
+                                                    "PROCESSED",
+                                                ],
+                                            },
+                                            {
+                                                $eq: [
+                                                    {
+                                                        $type: "$items.recyclableWeightKg",
+                                                    },
+                                                    "number",
+                                                ],
+                                            },
+                                            {
+                                                $gte: [
+                                                    "$items.recyclableWeightKg",
+                                                    0,
+                                                ],
+                                            },
+                                        ],
+                                    },
+                                    "$items.recyclableWeightKg",
+                                    0,
+                                ],
+                            },
+                        },
+                    },
+                },
+            ])
+            .toArray(),
+    ]);
+
+    const countByAssignedId = new Map(
+        countRows.map((row) => [row._id, row])
+    );
+    const weightByAssignedId = new Map(
+        weightRows.map((row) => [row._id, row])
+    );
+
+    return operatorList.map((record) => {
+        const profile = toOperatorProfile(record);
+        const stats = buildStatsFromRows(
+            getOperatorCandidateIds(record, profile),
+            countByAssignedId,
+            weightByAssignedId
+        );
+
+        return {
+            ...profile,
+            assignedRequestCount: stats.totalAssignedRequests,
+            stats,
+        };
+    });
+}
+
+export async function getOperatorStats(
+    id: string
+): Promise<OperatorCollectionStats> {
+    const { candidateIds } = await resolveOperator(id);
+
+    const rows = await requests
+        .aggregate<OperatorStatsFacetRow>([
+            {
+                $match: {
+                    assignedOperatorId: { $in: candidateIds },
+                },
+            },
+            {
+                $facet: {
+                    totals: [
+                        {
+                            $group: {
+                                _id: null,
+                                totalAssignedRequests: { $sum: 1 },
+                                completedRequests: {
+                                    $sum: {
+                                        $cond: [
+                                            {
+                                                $eq: [
+                                                    "$status",
+                                                    "COMPLETED",
+                                                ],
+                                            },
+                                            1,
+                                            0,
+                                        ],
+                                    },
+                                },
+                                paidRequests: {
+                                    $sum: {
+                                        $cond: [
+                                            {
+                                                $eq: [
+                                                    "$paymentStatus",
+                                                    "PAID",
+                                                ],
+                                            },
+                                            1,
+                                            0,
+                                        ],
+                                    },
+                                },
+                            },
+                        },
+                    ],
+                    weights: [
+                        { $unwind: "$items" },
+                        {
+                            $group: {
+                                _id: null,
+                                totalCollectedWeightKg: {
+                                    $sum: {
+                                        $cond: [
+                                            {
+                                                $and: [
+                                                    {
+                                                        $eq: [
+                                                            {
+                                                                $type: "$items.actualWeightKg",
+                                                            },
+                                                            "number",
+                                                        ],
+                                                    },
+                                                    {
+                                                        $gte: [
+                                                            "$items.actualWeightKg",
+                                                            0,
+                                                        ],
+                                                    },
+                                                ],
+                                            },
+                                            "$items.actualWeightKg",
+                                            0,
+                                        ],
+                                    },
+                                },
+                                totalRecycledWeightKg: {
+                                    $sum: {
+                                        $cond: [
+                                            {
+                                                $and: [
+                                                    {
+                                                        $eq: [
+                                                            "$items.processingStatus",
+                                                            "PROCESSED",
+                                                        ],
+                                                    },
+                                                    {
+                                                        $eq: [
+                                                            {
+                                                                $type: "$items.recyclableWeightKg",
+                                                            },
+                                                            "number",
+                                                        ],
+                                                    },
+                                                    {
+                                                        $gte: [
+                                                            "$items.recyclableWeightKg",
+                                                            0,
+                                                        ],
+                                                    },
+                                                ],
+                                            },
+                                            "$items.recyclableWeightKg",
+                                            0,
+                                        ],
+                                    },
+                                },
+                            },
+                        },
+                    ],
+                },
+            },
+        ])
+        .toArray();
+
+    const facet = rows[0];
+    const totals = facet?.totals?.[0];
+    const weights = facet?.weights?.[0];
+
+    return {
+        totalAssignedRequests: totals?.totalAssignedRequests ?? 0,
+        completedRequests: totals?.completedRequests ?? 0,
+        paidRequests: totals?.paidRequests ?? 0,
+        totalCollectedWeightKg: roundWeight(
+            weights?.totalCollectedWeightKg
+        ),
+        totalRecycledWeightKg: roundWeight(
+            weights?.totalRecycledWeightKg
+        ),
+    };
+}
+
+export async function getOperatorAssignedRequests(
+    id: string
+): Promise<OperatorAssignedRequestSummary[]> {
+    const { candidateIds } = await resolveOperator(id);
+
+    const pipeline: Document[] = [
+        {
+            $match: {
+                assignedOperatorId: { $in: candidateIds },
+            },
+        },
+        { $sort: { createdAt: -1 } },
+        {
+            $lookup: {
+                from: "user",
+                let: { customerId: "$customerId" },
+                pipeline: [
+                    {
+                        $match: {
+                            $expr: {
+                                $or: [
+                                    {
+                                        $eq: [
+                                            "$id",
+                                            "$$customerId",
+                                        ],
+                                    },
+                                    {
+                                        $eq: [
+                                            { $toString: "$_id" },
+                                            "$$customerId",
+                                        ],
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                    { $project: { name: 1 } },
+                    { $limit: 1 },
+                ],
+                as: "customerDocs",
+            },
+        },
+        {
+            $project: {
+                _id: 0,
+                id: { $toString: "$_id" },
+                requestNumber: {
+                    $ifNull: ["$requestNumber", ""],
+                },
+                customerName: {
+                    $ifNull: [
+                        {
+                            $arrayElemAt: [
+                                "$customerDocs.name",
+                                0,
+                            ],
+                        },
+                        "",
+                    ],
+                },
+                status: "$status",
+                paymentStatus: "$paymentStatus",
+                preferredDate: {
+                    $ifNull: ["$pickup.preferredDate", null],
+                },
+                scheduledDate: {
+                    $ifNull: ["$pickup.scheduledDate", null],
+                },
+                estimatedFee: {
+                    $ifNull: ["$estimatedFee", 0],
+                },
+                finalFee: { $ifNull: ["$finalFee", null] },
+                collectedAt: {
+                    $ifNull: ["$collectedAt", null],
+                },
+                createdAt: { $ifNull: ["$createdAt", null] },
+            },
+        },
+    ];
+
+    return requests
+        .aggregate<OperatorRequestRow>(pipeline)
+        .toArray();
 }
 
 export async function getOperatorById(id: string): Promise<OperatorProfile> {
@@ -451,4 +961,44 @@ export async function updateOperatorStatus(
     }
 
     return updateOperator(id, { isBlocked: statusData.isBlocked });
+}
+
+export async function deleteOperator(id: string): Promise<{ id: string }> {
+    const resolved = await resolveOperator(id);
+    const assignedCount = await requests.countDocuments({
+        assignedOperatorId: { $in: resolved.candidateIds },
+    } as Filter<RequestDocument>);
+
+    if (assignedCount > 0) {
+        throw new Error(
+            "Operator has existing collection records and cannot be deleted. Deactivate the operator instead."
+        );
+    }
+
+    const deleteFilter = buildOperatorFilter(
+        resolved.profile.id ||
+            parseOperatorId(id).toHexString()
+    );
+    const result = await operators.deleteOne(deleteFilter);
+
+    if (result.deletedCount === 0) {
+        throw new Error("Operator not found");
+    }
+
+    const authUserIds = Array.from(
+        new Set(resolved.candidateIds)
+    );
+
+    if (authUserIds.length > 0) {
+        await Promise.all([
+            db.collection("session").deleteMany({
+                userId: { $in: authUserIds },
+            }),
+            db.collection("account").deleteMany({
+                userId: { $in: authUserIds },
+            }),
+        ]);
+    }
+
+    return { id: resolved.profile.id };
 }

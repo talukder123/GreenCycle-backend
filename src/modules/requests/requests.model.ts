@@ -139,12 +139,40 @@ export type RequestDetails = RequestDocument & {
     payment?: RequestPaymentSummary | null;
 };
 
+export type OperatorCustomerSummary = {
+    name: string;
+    phone: string;
+};
+
+export type OperatorRequestDetails = RequestDocument & {
+    assignedOperator: AssignedOperatorSummary | null;
+    customer: OperatorCustomerSummary | null;
+};
+
+export type OperatorAssignedRequestDetails = RequestDocument & {
+    customer: OperatorCustomerSummary | null;
+};
+
 export type AdminRequestListItem = RequestDocument & {
     customer: RequestCustomerSummary | null;
 };
 
 export type AdminRequestListResult = {
     items: AdminRequestListItem[];
+    page: number;
+    limit: number;
+    totalItems: number;
+    totalPages: number;
+};
+
+export type OperatorAssignedCustomerSummary = OperatorCustomerSummary;
+
+export type OperatorAssignedRequestListItem = RequestDocument & {
+    customer: OperatorAssignedCustomerSummary | null;
+};
+
+export type OperatorAssignedRequestListResult = {
+    items: OperatorAssignedRequestListItem[];
     page: number;
     limit: number;
     totalItems: number;
