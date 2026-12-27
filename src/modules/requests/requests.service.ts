@@ -1780,9 +1780,8 @@ export async function recordCollection(
         )
         : new Date();
 
-    const recordedAt = new Date();
-
-    const recordedRequest = await requests.findOneAndUpdate(
+    const finalizedAt = new Date();
+    const finalizedRequest = await requests.findOneAndUpdate(
         {
             _id: objectId,
             assignedOperatorId: operatorId,
@@ -1794,28 +1793,9 @@ export async function recordCollection(
                 collectionProofImageUrl,
                 collectionNotes,
                 collectedAt,
-                status: collectionRecordedStatus,
-                updatedAt: recordedAt,
-            },
-        },
-        { returnDocument: "after" }
-    );
-
-    if (!recordedRequest) {
-        throw new Error("Request is not eligible for collection");
-    }
-
-    const finalizedRequest = await requests.findOneAndUpdate(
-        {
-            _id: objectId,
-            assignedOperatorId: operatorId,
-            status: collectionRecordedStatus,
-        },
-        {
-            $set: {
                 finalFee: roundMoney(finalFee),
                 status: finalizationStatus,
-                updatedAt: new Date(),
+                updatedAt: finalizedAt,
             },
         },
         { returnDocument: "after" }
@@ -1825,15 +1805,24 @@ export async function recordCollection(
         throw new Error("Request status changed. Please try again.");
     }
 
-    await notificationService.createNotifications([
-        {
-            userId: finalizedRequest.customerId,
-            type: "WASTE_COLLECTED",
-            title: "Waste collected",
-            message: `Waste collection for request ${finalizedRequest.requestNumber} has been recorded.`,
-            relatedRequestId: finalizedRequest._id,
-        },
-    ]);
+    try {
+        await notificationService.createNotifications([
+            {
+                userId: finalizedRequest.customerId,
+                type: "WASTE_COLLECTED",
+                title: "Waste collected",
+                message: `Waste collection for request ${finalizedRequest.requestNumber} has been recorded.`,
+                relatedRequestId: finalizedRequest._id,
+            },
+        ]);
+    } catch (notificationError) {
+        console.error(
+            "Failed to create waste collected notification:",
+            notificationError instanceof Error
+                ? notificationError.message
+                : "Unknown notification error"
+        );
+    }
 
     return finalizedRequest;
 }
