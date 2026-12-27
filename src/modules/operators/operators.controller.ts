@@ -31,6 +31,11 @@ const BAD_REQUEST_MESSAGES = new Set([
     "isBlocked must be a boolean",
     "Invalid page number",
     "Limit must be between 1 and 50",
+    "Invalid operator status filter",
+    "Invalid search filter",
+    "Search term is too long",
+    "Invalid sort field",
+    "Invalid sort order",
 ]);
 
 function handleOperatorError(

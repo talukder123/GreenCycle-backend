@@ -1,6 +1,14 @@
 import { ObjectId, type Filter } from "mongodb";
 import { isTrustedUploadedImageUrl } from "../../utils/image-url.js";
 import {
+    buildSearchOrFilter,
+    combineFilters,
+    getSearchTerm,
+    normalizeListQuery,
+    parseActiveStatusFilter,
+    parseSort,
+} from "../../utils/list-query.js";
+import {
     buildPaginationResult,
     parsePagination,
     type PaginatedResult,
@@ -23,6 +31,16 @@ const CATEGORY_IMAGE_INVALID_MESSAGE =
 const CATEGORY_IMAGE_TOO_LONG_MESSAGE = "Category image URL is too long";
 const CATEGORY_IN_USE_MESSAGE =
     "Category has existing collection records and cannot be deleted. Deactivate the category instead.";
+
+const CATEGORY_SORT_FIELD_MAP: Record<string, string> = {
+    name: "name",
+    description: "description",
+    pricePerKg: "pricePerKg",
+    isActive: "isActive",
+    status: "isActive",
+    createdAt: "createdAt",
+    updatedAt: "updatedAt",
+};
 
 function parseCategoryId(id: string): ObjectId {
     if (!ObjectId.isValid(id)) {
@@ -95,12 +113,38 @@ export async function createCategory(categoryData: CreateCategoryInput): Promise
 export async function getAllCategories(
     rawQuery: unknown = {}
 ): Promise<PaginatedResult<Category>> {
-    const { page, limit } = parsePagination(rawQuery);
-    const filter: Filter<Category> = {};
+    const query = normalizeListQuery(rawQuery);
+    const { page, limit } = parsePagination(query);
+    const search = getSearchTerm(query);
+    const status = parseActiveStatusFilter(
+        query,
+        "Invalid category status filter"
+    );
+    const { sortField, sortOrder } = parseSort(
+        query,
+        CATEGORY_SORT_FIELD_MAP,
+        "name",
+        1
+    );
+    const conditions: Filter<Category>[] = [];
+
+    if (status === "active") {
+        conditions.push({ isActive: true });
+    } else if (status === "inactive") {
+        conditions.push({ isActive: { $ne: true } });
+    }
+
+    if (search) {
+        conditions.push(
+            buildSearchOrFilter<Category>(search, ["name"])
+        );
+    }
+
+    const filter = combineFilters(conditions);
     const [items, totalItems] = await Promise.all([
         categories
             .find(filter)
-            .sort({ name: 1 })
+            .sort({ [sortField]: sortOrder })
             .skip((page - 1) * limit)
             .limit(limit)
             .toArray(),

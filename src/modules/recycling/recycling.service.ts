@@ -4,6 +4,15 @@ import {
     type UpdateFilter,
 } from "mongodb";
 import {
+    buildSearchOrFilter,
+    combineFilters,
+    escapeRegExp,
+    getSearchTerm,
+    normalizeListQuery,
+    parseQueryEnum,
+    parseSort,
+} from "../../utils/list-query.js";
+import {
     buildPaginationResult,
     parsePagination,
     type PaginatedResult,
@@ -17,6 +26,10 @@ import {
 import * as notificationService from "../notifications/notifications.service.js";
 import { recyclingCenters } from "../recyclingCenters/recyclingCenters.model.js";
 import {
+    users,
+    type UserDocument,
+} from "../users/users.model.js";
+import {
     MAX_RECYCLING_WEIGHT_KG,
     RECYCLING_WEIGHT_PRECISION,
     type NormalizedRecyclingItem,
@@ -27,6 +40,14 @@ import {
 const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/i;
 const MAX_RECYCLING_ITEMS = 50;
 const MAX_PROCESSING_NOTES_LENGTH = 1000;
+
+const RECYCLING_SORT_FIELD_MAP: Record<string, string> = {
+    requestNumber: "requestNumber",
+    status: "status",
+    createdAt: "createdAt",
+    updatedAt: "updatedAt",
+    preferredDate: "pickup.preferredDate",
+};
 
 function parseRequestId(id: string): ObjectId {
     if (typeof id !== "string" || !OBJECT_ID_PATTERN.test(id.trim())) {
@@ -263,20 +284,113 @@ function canViewRecycling(request: RequestDocument): boolean {
     );
 }
 
+async function findCustomerIdsByName(
+    search: string
+): Promise<string[]> {
+    const trimmed = search.trim();
+
+    if (trimmed.length === 0) {
+        return [];
+    }
+
+    const matchedUsers = await users
+        .find(
+            {
+                name: {
+                    $regex: escapeRegExp(trimmed),
+                    $options: "i",
+                },
+            } as Filter<UserDocument>,
+            { projection: { _id: 1, id: 1 } }
+        )
+        .toArray();
+    const ids = new Set<string>();
+
+    for (const user of matchedUsers) {
+        if (typeof user.id === "string" && user.id.length > 0) {
+            ids.add(user.id);
+        }
+
+        if (user._id !== undefined && user._id !== null) {
+            ids.add(String(user._id));
+        }
+    }
+
+    return Array.from(ids);
+}
+
 export async function getEligibleRecyclingRequests(
     operatorId: string,
     rawQuery: unknown = {}
 ): Promise<PaginatedResult<RecyclingRequest>> {
-    const { page, limit } = parsePagination(rawQuery);
-    const filter: Filter<RequestDocument> = {
-        assignedOperatorId: operatorId,
-        status: "PAID",
-        paymentStatus: "PAID",
-    };
+    const query = normalizeListQuery(rawQuery);
+    const { page, limit } = parsePagination(query);
+    const search = getSearchTerm(query);
+    const processingStatus = parseQueryEnum(
+        query,
+        "processingStatus",
+        ["pending", "processed"] as const,
+        "Invalid processing status filter"
+    );
+    const { sortField, sortOrder } = parseSort(
+        query,
+        RECYCLING_SORT_FIELD_MAP,
+        "createdAt",
+        -1
+    );
+    const conditions: Filter<RequestDocument>[] = [
+        {
+            assignedOperatorId: operatorId,
+            status: "PAID",
+            paymentStatus: "PAID",
+        },
+    ];
+
+    if (processingStatus === "pending") {
+        conditions.push({
+            items: {
+                $elemMatch: {
+                    processingStatus: { $ne: "PROCESSED" },
+                },
+            },
+        } as Filter<RequestDocument>);
+    } else if (processingStatus === "processed") {
+        conditions.push({
+            "items.0": { $exists: true },
+            items: {
+                $not: {
+                    $elemMatch: {
+                        processingStatus: { $ne: "PROCESSED" },
+                    },
+                },
+            },
+        } as Filter<RequestDocument>);
+    }
+
+    if (search) {
+        const customerIds = await findCustomerIdsByName(search);
+        const extraClauses: Filter<RequestDocument>[] = [];
+
+        if (customerIds.length > 0) {
+            extraClauses.push({
+                customerId: { $in: customerIds },
+            } as Filter<RequestDocument>);
+        }
+
+        conditions.push(
+            buildSearchOrFilter<RequestDocument>(
+                search,
+                ["requestNumber"],
+                extraClauses
+            )
+        );
+    }
+
+    const filter = combineFilters(conditions);
     const [items, totalItems] = await Promise.all([
         requests
             .find(filter)
-            .sort({ createdAt: -1 })
+            .sort({ [sortField]: sortOrder })
             .skip((page - 1) * limit)
             .limit(limit)
             .toArray(),

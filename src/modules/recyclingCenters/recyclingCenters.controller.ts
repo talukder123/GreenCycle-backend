@@ -23,6 +23,11 @@ const BAD_REQUEST_MESSAGES = new Set([
     "No fields provided for update",
     "Invalid page number",
     "Limit must be between 1 and 50",
+    "Invalid recycling center status filter",
+    "Invalid search filter",
+    "Search term is too long",
+    "Invalid sort field",
+    "Invalid sort order",
 ]);
 
 function handleRecyclingCenterError(

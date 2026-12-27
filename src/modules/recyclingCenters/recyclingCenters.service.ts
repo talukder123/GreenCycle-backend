@@ -1,5 +1,13 @@
 import { MongoServerError, ObjectId, type Filter } from "mongodb";
 import {
+    buildSearchOrFilter,
+    combineFilters,
+    getSearchTerm,
+    normalizeListQuery,
+    parseActiveStatusFilter,
+    parseSort,
+} from "../../utils/list-query.js";
+import {
     buildPaginationResult,
     parsePagination,
     type PaginatedResult,
@@ -18,6 +26,16 @@ const MAX_LOCATION_LENGTH = 200;
 const MAX_DESCRIPTION_LENGTH = 1000;
 const DUPLICATE_NAME_MESSAGE =
     "A recycling center with this name already exists";
+
+const RECYCLING_CENTER_SORT_FIELD_MAP: Record<string, string> = {
+    name: "name",
+    location: "location",
+    description: "description",
+    isActive: "isActive",
+    status: "isActive",
+    createdAt: "createdAt",
+    updatedAt: "updatedAt",
+};
 
 function parseRecyclingCenterId(id: string): ObjectId {
     if (typeof id !== "string" || !OBJECT_ID_PATTERN.test(id.trim())) {
@@ -139,12 +157,42 @@ export async function createRecyclingCenter(
 export async function getAllRecyclingCenters(
     rawQuery: unknown = {}
 ): Promise<PaginatedResult<RecyclingCenter>> {
-    const { page, limit } = parsePagination(rawQuery);
-    const filter: Filter<RecyclingCenter> = {};
+    const query = normalizeListQuery(rawQuery);
+    const { page, limit } = parsePagination(query);
+    const search = getSearchTerm(query);
+    const status = parseActiveStatusFilter(
+        query,
+        "Invalid recycling center status filter"
+    );
+    const { sortField, sortOrder } = parseSort(
+        query,
+        RECYCLING_CENTER_SORT_FIELD_MAP,
+        "name",
+        1
+    );
+    const conditions: Filter<RecyclingCenter>[] = [];
+
+    if (status === "active") {
+        conditions.push({ isActive: true });
+    } else if (status === "inactive") {
+        conditions.push({ isActive: { $ne: true } });
+    }
+
+    if (search) {
+        conditions.push(
+            buildSearchOrFilter<RecyclingCenter>(search, [
+                "name",
+                "location",
+                "description",
+            ])
+        );
+    }
+
+    const filter = combineFilters(conditions);
     const [items, totalItems] = await Promise.all([
         recyclingCenters
             .find(filter)
-            .sort({ name: 1 })
+            .sort({ [sortField]: sortOrder })
             .skip((page - 1) * limit)
             .limit(limit)
             .toArray(),

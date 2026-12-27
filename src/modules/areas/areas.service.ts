@@ -1,6 +1,14 @@
 import { MongoServerError, ObjectId, type Filter } from "mongodb";
 import { db } from "../../config/database.js";
 import {
+    buildSearchOrFilter,
+    combineFilters,
+    getSearchTerm,
+    normalizeListQuery,
+    parseActiveStatusFilter,
+    parseSort,
+} from "../../utils/list-query.js";
+import {
     buildPaginationResult,
     parsePagination,
     type PaginatedResult,
@@ -15,6 +23,16 @@ import {
 
 const DUPLICATE_AREA_MESSAGE =
     "An area with this name and city already exists";
+
+const AREA_SORT_FIELD_MAP: Record<string, string> = {
+    name: "name",
+    city: "city",
+    description: "description",
+    isActive: "isActive",
+    status: "isActive",
+    createdAt: "createdAt",
+    updatedAt: "updatedAt",
+};
 
 function isDuplicateKeyError(error: unknown): boolean {
     return error instanceof MongoServerError && error.code === 11000;
@@ -105,12 +123,38 @@ export async function createArea(areaData: CreateAreaInput): Promise<Area> {
 export async function getAllAreas(
     rawQuery: unknown = {}
 ): Promise<PaginatedResult<Area>> {
-    const { page, limit } = parsePagination(rawQuery);
-    const filter: Filter<Area> = {};
+    const query = normalizeListQuery(rawQuery);
+    const { page, limit } = parsePagination(query);
+    const search = getSearchTerm(query);
+    const status = parseActiveStatusFilter(
+        query,
+        "Invalid area status filter"
+    );
+    const { sortField, sortOrder } = parseSort(
+        query,
+        AREA_SORT_FIELD_MAP,
+        "name",
+        1
+    );
+    const conditions: Filter<Area>[] = [];
+
+    if (status === "active") {
+        conditions.push({ isActive: true });
+    } else if (status === "inactive") {
+        conditions.push({ isActive: { $ne: true } });
+    }
+
+    if (search) {
+        conditions.push(
+            buildSearchOrFilter<Area>(search, ["name", "city"])
+        );
+    }
+
+    const filter = combineFilters(conditions);
     const [items, totalItems] = await Promise.all([
         areas
             .find(filter)
-            .sort({ name: 1 })
+            .sort({ [sortField]: sortOrder })
             .skip((page - 1) * limit)
             .limit(limit)
             .toArray(),

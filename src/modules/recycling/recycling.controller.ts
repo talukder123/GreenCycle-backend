@@ -26,6 +26,11 @@ const BAD_REQUEST_MESSAGES = new Set([
     "Processing notes are too long",
     "Invalid page number",
     "Limit must be between 1 and 50",
+    "Invalid processing status filter",
+    "Invalid search filter",
+    "Search term is too long",
+    "Invalid sort field",
+    "Invalid sort order",
 ]);
 
 const CONFLICT_MESSAGES = new Set([

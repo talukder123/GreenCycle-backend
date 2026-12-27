@@ -2,6 +2,14 @@ import { ObjectId, type Document, type Filter } from "mongodb";
 import { BETTER_AUTH_URL } from "../../config/auth.js";
 import { db } from "../../config/database.js";
 import {
+    buildSearchOrFilter,
+    combineFilters,
+    getSearchTerm,
+    normalizeListQuery,
+    parseActiveStatusFilter,
+    parseSort,
+} from "../../utils/list-query.js";
+import {
     buildPaginationResult,
     parsePagination,
     type PaginatedResult,
@@ -68,6 +76,16 @@ const OPERATOR_PROJECTION = {
     createdAt: 1,
     updatedAt: 1,
 } as const;
+
+const OPERATOR_SORT_FIELD_MAP: Record<string, string> = {
+    name: "name",
+    email: "email",
+    phone: "phone",
+    isBlocked: "isBlocked",
+    status: "isBlocked",
+    createdAt: "createdAt",
+    updatedAt: "updatedAt",
+};
 
 type OperatorRecord = OperatorDocument & { _id?: unknown };
 
@@ -512,12 +530,42 @@ export async function createOperator(
 export async function getAllOperators(
     rawQuery: unknown = {}
 ): Promise<PaginatedResult<OperatorProfile>> {
-    const { page, limit } = parsePagination(rawQuery);
-    const filter: Filter<OperatorDocument> = { role: "operator" };
+    const query = normalizeListQuery(rawQuery);
+    const { page, limit } = parsePagination(query);
+    const search = getSearchTerm(query);
+    const status = parseActiveStatusFilter(
+        query,
+        "Invalid operator status filter"
+    );
+    const { sortField, sortOrder } = parseSort(
+        query,
+        OPERATOR_SORT_FIELD_MAP,
+        "createdAt",
+        -1
+    );
+    const conditions: Filter<OperatorDocument>[] = [{ role: "operator" }];
+
+    if (status === "active") {
+        conditions.push({ isBlocked: { $ne: true } });
+    } else if (status === "inactive") {
+        conditions.push({ isBlocked: true });
+    }
+
+    if (search) {
+        conditions.push(
+            buildSearchOrFilter<OperatorDocument>(search, [
+                "name",
+                "email",
+                "phone",
+            ])
+        );
+    }
+
+    const filter = combineFilters(conditions);
     const [operatorList, totalItems] = await Promise.all([
         operators
             .find(filter, { projection: OPERATOR_PROJECTION })
-            .sort({ createdAt: -1 })
+            .sort({ [sortField]: sortOrder })
             .skip((page - 1) * limit)
             .limit(limit)
             .toArray(),

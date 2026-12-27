@@ -17,6 +17,11 @@ const BAD_REQUEST_MESSAGES = new Set([
     "Category image URL is too long",
     "Invalid page number",
     "Limit must be between 1 and 50",
+    "Invalid category status filter",
+    "Invalid search filter",
+    "Search term is too long",
+    "Invalid sort field",
+    "Invalid sort order",
 ]);
 
 function handleCategoryError(
