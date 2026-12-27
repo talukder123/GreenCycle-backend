@@ -1,5 +1,6 @@
 import { ObjectId, type Filter } from "mongodb";
 import type { AuthenticatedUser } from "../../types/auth.js";
+import { isTrustedUploadedImageUrl } from "../../utils/image-url.js";
 import {
     areas,
     type Area,
@@ -213,13 +214,16 @@ function parseOptionalText(
     return trimmed.length > 0 ? trimmed : null;
 }
 
-function parseImageUrl(value: unknown): string | null {
+export function parseImageUrl(
+    value: unknown,
+    existingImage: string | null = null
+): string | null {
     if (value === undefined || value === null) {
         return null;
     }
 
     if (typeof value !== "string") {
-        throw new Error("Image URL must be a valid URL");
+        throw new Error("Image URL must be a valid uploaded image URL");
     }
 
     const image = value.trim();
@@ -228,18 +232,19 @@ function parseImageUrl(value: unknown): string | null {
         return null;
     }
 
+    if (
+        existingImage !== null &&
+        image === existingImage.trim()
+    ) {
+        return image;
+    }
+
     if (image.length > MAX_IMAGE_URL_LENGTH) {
         throw new Error("Image URL is too long");
     }
 
-    try {
-        const url = new URL(image);
-
-        if (url.protocol !== "http:" && url.protocol !== "https:") {
-            throw new Error("Image URL must be a valid URL");
-        }
-    } catch {
-        throw new Error("Image URL must be a valid URL");
+    if (!isTrustedUploadedImageUrl(image)) {
+        throw new Error("Image URL must be a valid uploaded image URL");
     }
 
     return image;
@@ -715,6 +720,7 @@ async function buildRequestItems(rawItems: unknown): Promise<{
             actualWeightKg: null,
             recyclableWeightKg: null,
             nonRecyclableWeightKg: null,
+            recyclingCenterId: null,
             recyclingCentre: null,
             processingNotes: null,
             processingStatus: "PENDING",
@@ -1164,11 +1170,32 @@ export async function createRequest(
     return request;
 }
 
+function toCustomerRequestItem(item: RequestItem): RequestItem {
+    const sanitizedItem: RequestItem = { ...item };
+    delete sanitizedItem.recyclingCenterId;
+    delete sanitizedItem.recyclingCentre;
+    return sanitizedItem;
+}
+
+export function sanitizeCustomerRequestItems(
+    items: RequestItem[]
+): RequestItem[] {
+    return items.map(toCustomerRequestItem);
+}
+
 export async function getMyRequests(
     customerId: string,
     query: unknown
 ): Promise<RequestListResult> {
-    return listRequests({ customerId }, query);
+    const result = await listRequests({ customerId }, query);
+
+    return {
+        ...result,
+        items: result.items.map((request) => ({
+            ...request,
+            items: sanitizeCustomerRequestItems(request.items),
+        })),
+    };
 }
 
 export async function getAllRequests(
@@ -1269,7 +1296,11 @@ export async function getRequestById(
         return { ...request, assignedOperator, customer };
     }
 
-    return { ...request, assignedOperator };
+    return {
+        ...request,
+        assignedOperator,
+        items: sanitizeCustomerRequestItems(request.items),
+    };
 }
 
 export async function getAssignedRequestById(
@@ -1355,7 +1386,10 @@ export async function updateRequest(
     }
 
     if (hasOwn(body, "wasteImageUrl")) {
-        updates.wasteImageUrl = parseImageUrl(body.wasteImageUrl);
+        updates.wasteImageUrl = parseImageUrl(
+            body.wasteImageUrl,
+            existingRequest.wasteImageUrl
+        );
     }
 
     if (Object.keys(updates).length === 0) {
@@ -1763,7 +1797,10 @@ export async function recordCollection(
     });
 
     const collectionProofImageUrl = hasOwn(body, "collectionProofImageUrl")
-        ? parseImageUrl(body.collectionProofImageUrl)
+        ? parseImageUrl(
+              body.collectionProofImageUrl,
+              existingRequest.collectionProofImageUrl
+          )
         : existingRequest.collectionProofImageUrl;
     const collectionNotes = hasOwn(body, "collectionNotes")
         ? parseOptionalText(

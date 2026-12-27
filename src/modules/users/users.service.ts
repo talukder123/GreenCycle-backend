@@ -1,5 +1,6 @@
 import { ObjectId, type Filter } from "mongodb";
 import { normalizeRole } from "../../types/auth.js";
+import { isTrustedUploadedImageUrl } from "../../utils/image-url.js";
 import {
     users,
     type UpdateOwnProfileInput,
@@ -12,6 +13,8 @@ const PHONE_PATTERN = /^\+?[0-9\s()-]+$/;
 const NAME_MIN_LENGTH = 2;
 const NAME_MAX_LENGTH = 100;
 const IMAGE_MAX_LENGTH = 2048;
+const IMAGE_INVALID_MESSAGE =
+    "Profile image must be a valid uploaded image URL.";
 
 const PROTECTED_FIELDS = [
     "role",
@@ -117,13 +120,16 @@ export function validatePhone(value: unknown): string {
     return phone;
 }
 
-export function validateImage(value: unknown): string | null {
+export function validateImage(
+    value: unknown,
+    existingImage: string | null = null
+): string | null {
     if (value === null) {
         return null;
     }
 
     if (typeof value !== "string") {
-        throw new Error("Profile image must be a valid URL.");
+        throw new Error(IMAGE_INVALID_MESSAGE);
     }
 
     const image = value.trim();
@@ -132,18 +138,19 @@ export function validateImage(value: unknown): string | null {
         return null;
     }
 
+    if (
+        existingImage !== null &&
+        image === existingImage.trim()
+    ) {
+        return image;
+    }
+
     if (image.length > IMAGE_MAX_LENGTH) {
         throw new Error("Profile image URL is too long.");
     }
 
-    try {
-        const url = new URL(image);
-
-        if (url.protocol !== "http:" && url.protocol !== "https:") {
-            throw new Error("Profile image must be a valid URL.");
-        }
-    } catch {
-        throw new Error("Profile image must be a valid URL.");
+    if (!isTrustedUploadedImageUrl(image)) {
+        throw new Error(IMAGE_INVALID_MESSAGE);
     }
 
     return image;
@@ -212,7 +219,20 @@ export async function updateOwnProfile(
     }
 
     if (body.image !== undefined) {
-        updates.image = validateImage(body.image);
+        const existingUser = await users.findOne(buildUserIdFilter(userId), {
+            projection: { image: 1 },
+        });
+
+        if (!existingUser) {
+            throw new Error("User not found");
+        }
+
+        const existingImage =
+            typeof existingUser.image === "string"
+                ? existingUser.image
+                : null;
+
+        updates.image = validateImage(body.image, existingImage);
     }
 
     if (Object.keys(updates).length === 0) {

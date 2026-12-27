@@ -23,7 +23,7 @@ const BAD_REQUEST_MESSAGES = new Set([
     "Use at least 8 characters.",
     "Password must be 128 characters or fewer.",
     "Include at least one letter and a number.",
-    "Profile image must be a valid URL.",
+    "Profile image must be a valid uploaded image URL.",
     "Profile image URL is too long.",
     "Role cannot be supplied by the client.",
     "Protected account fields cannot be updated",

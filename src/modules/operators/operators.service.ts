@@ -961,7 +961,21 @@ export async function updateOperator(
     }
 
     if (body.image !== undefined) {
-        updates.image = validateImage(body.image);
+        const existingOperator = await operators.findOne(
+            buildOperatorFilter(objectId.toHexString()),
+            { projection: { image: 1 } }
+        );
+
+        if (!existingOperator) {
+            throw new Error("Operator not found");
+        }
+
+        const existingImage =
+            typeof existingOperator.image === "string"
+                ? existingOperator.image
+                : null;
+
+        updates.image = validateImage(body.image, existingImage);
     }
 
     if (body.isBlocked !== undefined) {

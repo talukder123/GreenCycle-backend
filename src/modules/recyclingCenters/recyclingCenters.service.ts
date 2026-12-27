@@ -1,4 +1,4 @@
-import { ObjectId } from "mongodb";
+import { MongoServerError, ObjectId, type Filter } from "mongodb";
 import {
     recyclingCenters,
     type CreateRecyclingCenterInput,
@@ -8,6 +8,11 @@ import {
 } from "./recyclingCenters.model.js";
 
 const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/i;
+const MAX_NAME_LENGTH = 100;
+const MAX_LOCATION_LENGTH = 200;
+const MAX_DESCRIPTION_LENGTH = 1000;
+const DUPLICATE_NAME_MESSAGE =
+    "A recycling center with this name already exists";
 
 function parseRecyclingCenterId(id: string): ObjectId {
     if (typeof id !== "string" || !OBJECT_ID_PATTERN.test(id.trim())) {
@@ -17,12 +22,57 @@ function parseRecyclingCenterId(id: string): ObjectId {
     return new ObjectId(id.trim());
 }
 
-function requireNonEmptyString(value: unknown, message: string): string {
-    if (typeof value !== "string" || value.trim().length === 0) {
-        throw new Error(message);
+function isDuplicateKeyError(error: unknown): boolean {
+    return error instanceof MongoServerError && error.code === 11000;
+}
+
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildNormalizedNameRegExp(name: string): string {
+    return name
+        .trim()
+        .split(/\s+/)
+        .map(escapeRegExp)
+        .join("\\s+");
+}
+
+async function findDuplicateRecyclingCenter(
+    name: string,
+    excludeId?: ObjectId
+): Promise<RecyclingCenter | null> {
+    const filter: Filter<RecyclingCenter> = {
+        name: {
+            $regex: `^${buildNormalizedNameRegExp(name)}$`,
+            $options: "i",
+        },
+    };
+
+    if (excludeId) {
+        filter._id = { $ne: excludeId };
     }
 
-    return value.trim();
+    return recyclingCenters.findOne(filter);
+}
+
+function requireText(
+    value: unknown,
+    requiredMessage: string,
+    maxLength: number,
+    tooLongMessage: string
+): string {
+    if (typeof value !== "string" || value.trim().length === 0) {
+        throw new Error(requiredMessage);
+    }
+
+    const trimmed = value.trim();
+
+    if (trimmed.length > maxLength) {
+        throw new Error(tooLongMessage);
+    }
+
+    return trimmed;
 }
 
 export async function createRecyclingCenter(
@@ -32,18 +82,29 @@ export async function createRecyclingCenter(
         throw new Error("Recycling center name is required");
     }
 
-    const name = requireNonEmptyString(
+    const name = requireText(
         centerData.name,
-        "Recycling center name is required"
+        "Recycling center name is required",
+        MAX_NAME_LENGTH,
+        "Recycling center name must be 100 characters or fewer"
     );
-    const location = requireNonEmptyString(
+    const location = requireText(
         centerData.location,
-        "Location is required"
+        "Location is required",
+        MAX_LOCATION_LENGTH,
+        "Location must be 200 characters or fewer"
     );
-    const description = requireNonEmptyString(
+    const description = requireText(
         centerData.description,
-        "Description is required"
+        "Description is required",
+        MAX_DESCRIPTION_LENGTH,
+        "Description must be 1000 characters or fewer"
     );
+
+    const existingCenter = await findDuplicateRecyclingCenter(name);
+    if (existingCenter) {
+        throw new Error(DUPLICATE_NAME_MESSAGE);
+    }
 
     const now = new Date();
 
@@ -57,7 +118,15 @@ export async function createRecyclingCenter(
         updatedAt: now,
     };
 
-    await recyclingCenters.insertOne(newCenter);
+    try {
+        await recyclingCenters.insertOne(newCenter);
+    } catch (error) {
+        if (isDuplicateKeyError(error)) {
+            throw new Error(DUPLICATE_NAME_MESSAGE);
+        }
+
+        throw error;
+    }
 
     return newCenter;
 }
@@ -96,23 +165,29 @@ export async function updateRecyclingCenter(
     const normalizedUpdates: UpdateRecyclingCenterInput = {};
 
     if (updateData.name !== undefined) {
-        normalizedUpdates.name = requireNonEmptyString(
+        normalizedUpdates.name = requireText(
             updateData.name,
-            "Recycling center name is required"
+            "Recycling center name is required",
+            MAX_NAME_LENGTH,
+            "Recycling center name must be 100 characters or fewer"
         );
     }
 
     if (updateData.location !== undefined) {
-        normalizedUpdates.location = requireNonEmptyString(
+        normalizedUpdates.location = requireText(
             updateData.location,
-            "Location is required"
+            "Location is required",
+            MAX_LOCATION_LENGTH,
+            "Location must be 200 characters or fewer"
         );
     }
 
     if (updateData.description !== undefined) {
-        normalizedUpdates.description = requireNonEmptyString(
+        normalizedUpdates.description = requireText(
             updateData.description,
-            "Description is required"
+            "Description is required",
+            MAX_DESCRIPTION_LENGTH,
+            "Description must be 1000 characters or fewer"
         );
     }
 
@@ -128,11 +203,32 @@ export async function updateRecyclingCenter(
         throw new Error("No fields provided for update");
     }
 
-    const updatedCenter = await recyclingCenters.findOneAndUpdate(
-        { _id: objectId },
-        { $set: { ...normalizedUpdates, updatedAt: new Date() } },
-        { returnDocument: "after" }
-    );
+    if (normalizedUpdates.name !== undefined) {
+        const duplicateCenter = await findDuplicateRecyclingCenter(
+            normalizedUpdates.name,
+            objectId
+        );
+
+        if (duplicateCenter) {
+            throw new Error(DUPLICATE_NAME_MESSAGE);
+        }
+    }
+
+    let updatedCenter: RecyclingCenter | null;
+
+    try {
+        updatedCenter = await recyclingCenters.findOneAndUpdate(
+            { _id: objectId },
+            { $set: { ...normalizedUpdates, updatedAt: new Date() } },
+            { returnDocument: "after" }
+        );
+    } catch (error) {
+        if (isDuplicateKeyError(error)) {
+            throw new Error(DUPLICATE_NAME_MESSAGE);
+        }
+
+        throw error;
+    }
 
     if (!updatedCenter) {
         throw new Error("Recycling center not found");

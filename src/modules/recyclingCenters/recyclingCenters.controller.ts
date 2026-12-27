@@ -15,6 +15,10 @@ const BAD_REQUEST_MESSAGES = new Set([
     "Recycling center name is required",
     "Location is required",
     "Description is required",
+    "Recycling center name must be 100 characters or fewer",
+    "Location must be 200 characters or fewer",
+    "Description must be 1000 characters or fewer",
+    "A recycling center with this name already exists",
     "isActive must be a boolean",
     "No fields provided for update",
 ]);

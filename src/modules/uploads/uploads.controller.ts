@@ -4,6 +4,7 @@ import {
     MAX_IMAGE_BYTES,
     UploadError,
     uploadImageToImgbb,
+    validateImageUpload,
 } from "./uploads.service.js";
 
 export async function uploadImage(
@@ -21,7 +22,7 @@ export async function uploadImage(
         if (!isAllowedType) {
             res.status(415).json({
                 success: false,
-                message: "Unsupported image type. Use JPG, PNG, WEBP, or GIF.",
+                message: "Unsupported image type. Use JPG, PNG, or WEBP.",
             });
             return;
         }
@@ -42,9 +43,13 @@ export async function uploadImage(
             return;
         }
 
-        const uploadedImage = await uploadImageToImgbb(
+        const detectedMimeType = validateImageUpload(
             req.body,
             contentType
+        );
+        const uploadedImage = await uploadImageToImgbb(
+            req.body,
+            detectedMimeType
         );
 
         res.status(201).json({

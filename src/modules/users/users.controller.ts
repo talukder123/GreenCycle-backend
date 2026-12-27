@@ -11,7 +11,7 @@ const BAD_REQUEST_MESSAGES = new Set([
     "Full name is required.",
     "Full name must be between 2 and 100 characters.",
     "Enter a valid phone number (10-15 digits).",
-    "Profile image must be a valid URL.",
+    "Profile image must be a valid uploaded image URL.",
     "Profile image URL is too long.",
     "Protected account fields cannot be updated",
     "No valid fields provided for update",

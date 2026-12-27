@@ -10,13 +10,20 @@ type CategoryIdParams = {
     id: string;
 };
 
+const BAD_REQUEST_MESSAGES = new Set([
+    "Invalid category ID",
+    "Category image is required",
+    "Category image must be an uploaded image URL or local image path",
+    "Category image URL is too long",
+]);
+
 function handleCategoryError(
     error: unknown,
     res: Response,
     fallbackMessage: string
 ): void {
     if (error instanceof Error) {
-        if (error.message === "Invalid category ID") {
+        if (BAD_REQUEST_MESSAGES.has(error.message)) {
             res.status(400).json({
                 success: false,
                 message: error.message,

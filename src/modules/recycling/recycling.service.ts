@@ -21,7 +21,6 @@ import {
 
 const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/i;
 const MAX_RECYCLING_ITEMS = 50;
-const MAX_CENTRE_LENGTH = 200;
 const MAX_PROCESSING_NOTES_LENGTH = 1000;
 
 function parseRequestId(id: string): ObjectId {
@@ -193,12 +192,7 @@ function parseRecyclingItems(rawItems: unknown): NormalizedRecyclingItem[] {
                 item.nonRecyclableWeightKg,
                 "Non-recyclable weight must be a non-negative number"
             ),
-            recyclingCentre: parseOptionalText(
-                item.recyclingCentre,
-                "Recycling centre must be a string",
-                MAX_CENTRE_LENGTH,
-                "Recycling centre is too long"
-            ),
+            recyclingCentre: null,
             recyclingCenterId: parseOptionalRecyclingCenterId(
                 item.recyclingCenterId
             ),

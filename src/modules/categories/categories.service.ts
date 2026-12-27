@@ -1,10 +1,17 @@
 import { ObjectId } from "mongodb";
+import { isTrustedUploadedImageUrl } from "../../utils/image-url.js";
 import {
     categories,
     type Category,
     type CreateCategoryInput,
     type UpdateCategoryInput,
 } from "./categories.model.js";
+
+const MAX_CATEGORY_IMAGE_LENGTH = 2048;
+const CATEGORY_IMAGE_REQUIRED_MESSAGE = "Category image is required";
+const CATEGORY_IMAGE_INVALID_MESSAGE =
+    "Category image must be an uploaded image URL or local image path";
+const CATEGORY_IMAGE_TOO_LONG_MESSAGE = "Category image URL is too long";
 
 function parseCategoryId(id: string): ObjectId {
     if (!ObjectId.isValid(id)) {
@@ -14,8 +21,41 @@ function parseCategoryId(id: string): ObjectId {
     return new ObjectId(id);
 }
 
+export function validateCategoryImage(
+    value: unknown,
+    existingImage?: string
+): string {
+    if (typeof value !== "string" || value.trim().length === 0) {
+        throw new Error(CATEGORY_IMAGE_REQUIRED_MESSAGE);
+    }
+
+    const image = value.trim();
+
+    if (
+        typeof existingImage === "string" &&
+        image === existingImage.trim()
+    ) {
+        return image;
+    }
+
+    if (image.length > MAX_CATEGORY_IMAGE_LENGTH) {
+        throw new Error(CATEGORY_IMAGE_TOO_LONG_MESSAGE);
+    }
+
+    if (image.startsWith("/")) {
+        return image;
+    }
+
+    if (isTrustedUploadedImageUrl(image)) {
+        return image;
+    }
+
+    throw new Error(CATEGORY_IMAGE_INVALID_MESSAGE);
+}
+
 export async function createCategory(categoryData: CreateCategoryInput): Promise<Category> {
     const name = categoryData.name.trim();
+    const image = validateCategoryImage(categoryData.image);
 
     const existingCategory = await categories.findOne({ name });
     if (existingCategory) {
@@ -28,7 +68,7 @@ export async function createCategory(categoryData: CreateCategoryInput): Promise
         _id: new ObjectId(),
         name,
         description: categoryData.description,
-        image: categoryData.image,
+        image,
         pricePerKg: categoryData.pricePerKg,
         acceptedWaste: categoryData.acceptedWaste ?? [],
         isActive: true,
@@ -65,7 +105,31 @@ export async function updateCategory(
     updateData: UpdateCategoryInput
 ): Promise<Category> {
     const objectId = parseCategoryId(id);
+    const providedFields = Object.keys(updateData ?? {}).filter(
+        (field) => updateData[field as keyof UpdateCategoryInput] !== undefined
+    );
+    const isStatusOnlyUpdate =
+        providedFields.length === 1 && providedFields[0] === "isActive";
+
     let normalizedUpdates: UpdateCategoryInput = updateData;
+
+    if (updateData.image !== undefined) {
+        const existingCategory = await categories.findOne(
+            { _id: objectId },
+            { projection: { image: 1 } }
+        );
+
+        if (!existingCategory) {
+            throw new Error("Category not found");
+        }
+
+        normalizedUpdates = {
+            ...updateData,
+            image: validateCategoryImage(updateData.image, existingCategory.image),
+        };
+    } else if (!isStatusOnlyUpdate) {
+        throw new Error(CATEGORY_IMAGE_REQUIRED_MESSAGE);
+    }
 
     if (updateData.name !== undefined) {
         const name = updateData.name.trim();
@@ -79,7 +143,7 @@ export async function updateCategory(
             throw new Error("A category with this name already exists");
         }
 
-        normalizedUpdates = { ...updateData, name };
+        normalizedUpdates = { ...normalizedUpdates, name };
     }
 
     const updatedCategory = await categories.findOneAndUpdate(

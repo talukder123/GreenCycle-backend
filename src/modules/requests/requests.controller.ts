@@ -36,7 +36,7 @@ const BAD_REQUEST_MESSAGES = new Set([
     "Pickup instructions are too long",
     "Description must be a string",
     "Description is too long",
-    "Image URL must be a valid URL",
+    "Image URL must be a valid uploaded image URL",
     "Image URL is too long",
     "Invalid pickup details",
     "Protected pickup fields cannot be updated",

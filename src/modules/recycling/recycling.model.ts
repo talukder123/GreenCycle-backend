@@ -17,7 +17,6 @@ export type RecyclingItemInput = {
     categoryId: string;
     recyclableWeightKg: number;
     nonRecyclableWeightKg: number;
-    recyclingCentre?: string | null;
     recyclingCenterId?: string | null;
     processingNotes?: string | null;
 };

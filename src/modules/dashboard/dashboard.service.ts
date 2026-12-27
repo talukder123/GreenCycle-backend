@@ -415,7 +415,6 @@ function buildRecyclingCentrePerformanceStage(): Document[] {
         {
             $match: {
                 "items.processingStatus": "PROCESSED",
-                "items.recyclingCentre": { $type: "string" },
                 "items.recyclableWeightKg": {
                     $type: "number",
                     $gte: 0,
@@ -428,19 +427,89 @@ function buildRecyclingCentrePerformanceStage(): Document[] {
         },
         {
             $addFields: {
-                recyclingCentreName: {
-                    $trim: { input: "$items.recyclingCentre" },
+                itemCenterId: {
+                    $cond: [
+                        {
+                            $eq: [
+                                {
+                                    $type: "$items.recyclingCenterId",
+                                },
+                                "objectId",
+                            ],
+                        },
+                        "$items.recyclingCenterId",
+                        null,
+                    ],
+                },
+                itemCentreSnapshot: {
+                    $cond: [
+                        {
+                            $eq: [
+                                {
+                                    $type: "$items.recyclingCentre",
+                                },
+                                "string",
+                            ],
+                        },
+                        {
+                            $let: {
+                                vars: {
+                                    trimmedCentre: {
+                                        $trim: {
+                                            input:
+                                                "$items.recyclingCentre",
+                                        },
+                                    },
+                                },
+                                in: {
+                                    $cond: [
+                                        {
+                                            $eq: [
+                                                "$$trimmedCentre",
+                                                "",
+                                            ],
+                                        },
+                                        null,
+                                        "$$trimmedCentre",
+                                    ],
+                                },
+                            },
+                        },
+                        null,
+                    ],
                 },
             },
         },
         {
             $match: {
-                recyclingCentreName: { $ne: "" },
+                $or: [
+                    { itemCenterId: { $ne: null } },
+                    {
+                        itemCentreSnapshot: {
+                            $type: "string",
+                        },
+                    },
+                ],
             },
         },
         {
             $group: {
-                _id: "$recyclingCentreName",
+                _id: {
+                    $cond: [
+                        { $ne: ["$itemCenterId", null] },
+                        {
+                            centerId: "$itemCenterId",
+                            legacyName: null,
+                        },
+                        {
+                            centerId: null,
+                            legacyName: "$itemCentreSnapshot",
+                        },
+                    ],
+                },
+                snapshotName: {
+                    $max: "$itemCentreSnapshot",
+                },
                 processedWeightKg: {
                     $sum: {
                         $add: [
@@ -469,9 +538,108 @@ function buildRecyclingCentrePerformanceStage(): Document[] {
             },
         },
         {
+            $lookup: {
+                from: "recyclingCenters",
+                localField: "_id.centerId",
+                foreignField: "_id",
+                as: "center",
+            },
+        },
+        {
+            $addFields: {
+                resolvedCenterName: {
+                    $let: {
+                        vars: {
+                            center: {
+                                $arrayElemAt: ["$center", 0],
+                            },
+                        },
+                        in: {
+                            $cond: [
+                                { $ne: ["$_id.centerId", null] },
+                                {
+                                    $let: {
+                                        vars: {
+                                            rawName: {
+                                                $ifNull: [
+                                                    "$$center.name",
+                                                    "",
+                                                ],
+                                            },
+                                        },
+                                        in: {
+                                            $cond: [
+                                                {
+                                                    $eq: [
+                                                        {
+                                                            $type: "$$rawName",
+                                                        },
+                                                        "string",
+                                                    ],
+                                                },
+                                                {
+                                                    $let: {
+                                                        vars: {
+                                                            trimmedName: {
+                                                                $trim: {
+                                                                    input: "$$rawName",
+                                                                },
+                                                            },
+                                                        },
+                                                        in: {
+                                                            $cond: [
+                                                                {
+                                                                    $ne: [
+                                                                        "$$trimmedName",
+                                                                        "",
+                                                                    ],
+                                                                },
+                                                                "$$trimmedName",
+                                                                {
+                                                                    $ifNull:
+                                                                        [
+                                                                            "$snapshotName",
+                                                                            "Unknown Recycling Centre",
+                                                                        ],
+                                                                },
+                                                            ],
+                                                        },
+                                                    },
+                                                },
+                                                {
+                                                    $ifNull: [
+                                                        "$snapshotName",
+                                                        "Unknown Recycling Centre",
+                                                    ],
+                                                },
+                                            ],
+                                        },
+                                    },
+                                },
+                                {
+                                    $ifNull: [
+                                        "$_id.legacyName",
+                                        "$snapshotName",
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                },
+            },
+        },
+        {
+            $match: {
+                resolvedCenterName: {
+                    $type: "string",
+                    $ne: "",
+                },
+            },
+        },
+        {
             $project: {
                 _id: 0,
-                recyclingCentre: "$_id",
+                recyclingCentre: "$resolvedCenterName",
                 processedWeightKg: {
                     $round: ["$processedWeightKg", WEIGHT_PRECISION],
                 },
