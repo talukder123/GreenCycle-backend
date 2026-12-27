@@ -14,17 +14,20 @@ import {
 } from "../operators/operators.model.js";
 import {
     canTransitionRequestStatus,
-    getCollectionCompletionStatus,
+    getCollectionFinalizationStatus,
+    getCollectionRecordingStatus,
     PAYMENT_STATUSES,
     REQUEST_STATUSES,
     requests,
     type AssignOperatorInput,
+    type AssignedOperatorSummary,
     type CollectionItemInput,
     type CreateRequestInput,
     type PaymentStatus,
     type PickupDetails,
     type PickupInput,
     type RecordCollectionInput,
+    type RequestDetails,
     type RequestDocument,
     type RequestItem,
     type RequestItemInput,
@@ -329,6 +332,56 @@ async function resolveActiveOperator(operatorId: string): Promise<void> {
     if (!operator || operator.isBlocked) {
         throw new Error("Selected operator is invalid or unavailable");
     }
+}
+
+async function getAssignedOperatorSummary(
+    operatorId: string | null
+): Promise<AssignedOperatorSummary | null> {
+    if (!operatorId) {
+        return null;
+    }
+
+    const orClauses: Record<string, unknown>[] = [{ id: operatorId }];
+
+    if (OBJECT_ID_PATTERN.test(operatorId)) {
+        orClauses.push({ _id: new ObjectId(operatorId) });
+    } else {
+        orClauses.push({ _id: operatorId });
+    }
+
+    const operator = await operators.findOne(
+        {
+            $and: [
+                { $or: orClauses },
+                { role: "operator" },
+            ],
+        } as Filter<OperatorDocument>,
+        {
+            projection: {
+                _id: 1,
+                id: 1,
+                name: 1,
+                phone: 1,
+            },
+        }
+    );
+
+    if (!operator) {
+        return null;
+    }
+
+    const id =
+        typeof operator.id === "string" && operator.id.length > 0
+            ? operator.id
+            : operator._id !== undefined && operator._id !== null
+                ? String(operator._id)
+                : operatorId;
+
+    return {
+        id,
+        name: typeof operator.name === "string" ? operator.name : "",
+        phone: typeof operator.phone === "string" ? operator.phone : "",
+    };
 }
 
 function parseRequestItems(rawItems: unknown): {
@@ -821,7 +874,7 @@ export async function getAssignedRequests(
 export async function getRequestById(
     requestId: string,
     user: AuthenticatedUser
-): Promise<RequestDocument> {
+): Promise<RequestDetails> {
     const objectId = parseRequestId(requestId);
 
     const filter: Filter<RequestDocument> =
@@ -837,7 +890,11 @@ export async function getRequestById(
         throw new Error("Request not found");
     }
 
-    return request;
+    const assignedOperator = await getAssignedOperatorSummary(
+        request.assignedOperatorId
+    );
+
+    return { ...request, assignedOperator };
 }
 
 export async function getAssignedRequestById(
@@ -1203,11 +1260,19 @@ export async function recordCollection(
         throw new Error("Request not found");
     }
 
-    const completionStatus = getCollectionCompletionStatus(
+    const collectionRecordedStatus = getCollectionRecordingStatus(
         existingRequest.status
     );
 
-    if (!completionStatus) {
+    if (!collectionRecordedStatus) {
+        throw new Error("Request is not eligible for collection");
+    }
+
+    const finalizationStatus = getCollectionFinalizationStatus(
+        collectionRecordedStatus
+    );
+
+    if (!finalizationStatus) {
         throw new Error("Request is not eligible for collection");
     }
 
@@ -1278,7 +1343,9 @@ export async function recordCollection(
         )
         : new Date();
 
-    const updatedRequest = await requests.findOneAndUpdate(
+    const recordedAt = new Date();
+
+    const recordedRequest = await requests.findOneAndUpdate(
         {
             _id: objectId,
             assignedOperatorId: operatorId,
@@ -1287,20 +1354,39 @@ export async function recordCollection(
         {
             $set: {
                 items: updatedItems,
-                finalFee: roundMoney(finalFee),
                 collectionProofImageUrl,
                 collectionNotes,
                 collectedAt,
-                status: completionStatus,
+                status: collectionRecordedStatus,
+                updatedAt: recordedAt,
+            },
+        },
+        { returnDocument: "after" }
+    );
+
+    if (!recordedRequest) {
+        throw new Error("Request is not eligible for collection");
+    }
+
+    const finalizedRequest = await requests.findOneAndUpdate(
+        {
+            _id: objectId,
+            assignedOperatorId: operatorId,
+            status: collectionRecordedStatus,
+        },
+        {
+            $set: {
+                finalFee: roundMoney(finalFee),
+                status: finalizationStatus,
                 updatedAt: new Date(),
             },
         },
         { returnDocument: "after" }
     );
 
-    if (!updatedRequest) {
-        throw new Error("Request is not eligible for collection");
+    if (!finalizedRequest) {
+        throw new Error("Request status changed. Please try again.");
     }
 
-    return updatedRequest;
+    return finalizedRequest;
 }

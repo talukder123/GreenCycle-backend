@@ -43,17 +43,20 @@ export function canTransitionRequestStatus(
     return REQUEST_STATUS_TRANSITIONS[from].includes(to);
 }
 
-export function getCollectionCompletionStatus(
+export function getCollectionRecordingStatus(
     from: RequestStatus
-): RequestStatus | null {
-    if (
-        !canTransitionRequestStatus(from, "COLLECTED") ||
-        !canTransitionRequestStatus("COLLECTED", "AWAITING_PAYMENT")
-    ) {
-        return null;
-    }
+): "COLLECTED" | null {
+    return canTransitionRequestStatus(from, "COLLECTED")
+        ? "COLLECTED"
+        : null;
+}
 
-    return "AWAITING_PAYMENT";
+export function getCollectionFinalizationStatus(
+    from: RequestStatus
+): "AWAITING_PAYMENT" | null {
+    return canTransitionRequestStatus(from, "AWAITING_PAYMENT")
+        ? "AWAITING_PAYMENT"
+        : null;
 }
 
 export interface RequestItem {
@@ -104,6 +107,16 @@ export interface RequestDocument {
     createdAt: Date;
     updatedAt: Date;
 }
+
+export type AssignedOperatorSummary = {
+    id: string;
+    name: string;
+    phone: string;
+};
+
+export type RequestDetails = RequestDocument & {
+    assignedOperator: AssignedOperatorSummary | null;
+};
 
 export type RequestItemInput = {
     categoryId: string;
