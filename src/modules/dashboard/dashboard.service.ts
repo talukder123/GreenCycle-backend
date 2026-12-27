@@ -3,14 +3,27 @@ import { transactions } from "../payments/payments.model.js";
 import {
     REQUEST_STATUSES,
     requests,
+    type RequestStatus,
 } from "../requests/requests.model.js";
 import { users } from "../users/users.model.js";
 import type {
     AdminDashboardData,
     CollectionRequestStatusDistributionPoint,
+    OperatorDashboardData,
+    OperatorDashboardSummary,
+    WasteCategoryDistributionPoint,
 } from "./dashboard.model.js";
 
 const WEIGHT_PRECISION = 3;
+
+const OPERATOR_COLLECTION_STATISTICS_STATUSES: readonly RequestStatus[] = [
+    "APPROVED",
+    "SCHEDULED",
+    "COLLECTED",
+    "AWAITING_PAYMENT",
+    "PAID",
+    "COMPLETED",
+];
 
 const VERIFIED_PAID_TRANSACTION_MATCH = {
     status: "PAID",
@@ -61,6 +74,12 @@ type RequestFacetRow = {
     wasteTotals: WasteTotalBucket[];
     wasteByCategory: WasteCategoryBucket[];
     recyclingTotals: RecyclingTotalsBucket[];
+};
+
+type OperatorFacetRow = {
+    statusCounts: StatusCountBucket[];
+    wasteTotals: WasteTotalBucket[];
+    wasteByCategory: WasteCategoryBucket[];
 };
 
 type RevenueTotalBucket = {
@@ -124,9 +143,10 @@ function normalizeMonth(value: unknown): string | null {
 }
 
 function buildStatusDistribution(
-    statusCounts: Map<string, number>
+    statusCounts: Map<string, number>,
+    statuses: readonly RequestStatus[] = REQUEST_STATUSES
 ): CollectionRequestStatusDistributionPoint[] {
-    return REQUEST_STATUSES.map((status) => ({
+    return statuses.map((status) => ({
         status,
         count: statusCounts.get(status) ?? 0,
     }));
@@ -149,18 +169,131 @@ function buildUserFacetPipeline(): Document[] {
     ];
 }
 
+function buildStatusCountsStage(): Document[] {
+    return [
+        {
+            $group: {
+                _id: { $ifNull: ["$status", "UNKNOWN"] },
+                count: { $sum: 1 },
+            },
+        },
+    ];
+}
+
+function buildWasteTotalsStage(): Document[] {
+    return [
+        { $unwind: "$items" },
+        {
+            $match: {
+                "items.actualWeightKg": {
+                    $type: "number",
+                    $gte: 0,
+                },
+            },
+        },
+        {
+            $group: {
+                _id: null,
+                totalWeightKg: {
+                    $sum: "$items.actualWeightKg",
+                },
+            },
+        },
+    ];
+}
+
+function buildWasteCategoryStage(): Document[] {
+    return [
+        { $unwind: "$items" },
+        {
+            $match: {
+                "items.categoryId": {
+                    $type: "objectId",
+                },
+                "items.actualWeightKg": {
+                    $type: "number",
+                    $gte: 0,
+                },
+            },
+        },
+        {
+            $group: {
+                _id: "$items.categoryId",
+                categoryNameSnapshot: {
+                    $first: "$items.categoryNameSnapshot",
+                },
+                weightKg: {
+                    $sum: "$items.actualWeightKg",
+                },
+            },
+        },
+        {
+            $lookup: {
+                from: "categories",
+                localField: "_id",
+                foreignField: "_id",
+                as: "category",
+            },
+        },
+        {
+            $project: {
+                _id: 0,
+                categoryId: { $toString: "$_id" },
+                categoryName: {
+                    $ifNull: [
+                        {
+                            $arrayElemAt: ["$category.name", 0],
+                        },
+                        {
+                            $ifNull: [
+                                "$categoryNameSnapshot",
+                                "Uncategorized",
+                            ],
+                        },
+                    ],
+                },
+                weightKg: {
+                    $round: ["$weightKg", WEIGHT_PRECISION],
+                },
+            },
+        },
+        { $sort: { weightKg: -1, categoryName: 1 } },
+    ];
+}
+
+function buildWasteCategoryDistribution(
+    buckets: WasteCategoryBucket[] | undefined
+): WasteCategoryDistributionPoint[] {
+    return (buckets ?? [])
+        .map((bucket) => ({
+            categoryId:
+                typeof bucket.categoryId === "string"
+                    ? bucket.categoryId
+                    : "",
+            categoryName:
+                typeof bucket.categoryName === "string" &&
+                bucket.categoryName.trim().length > 0
+                    ? bucket.categoryName.trim()
+                    : "Uncategorized",
+            weightKg: roundWeight(bucket.weightKg),
+        }))
+        .filter(
+            (bucket) =>
+                bucket.categoryId.length > 0 &&
+                bucket.weightKg > 0
+        )
+        .sort(
+            (left, right) =>
+                right.weightKg - left.weightKg ||
+                left.categoryName.localeCompare(right.categoryName)
+        );
+}
+
 function buildRequestFacetPipeline(): Document[] {
     return [
         {
             $facet: {
-                statusCounts: [
-                    {
-                        $group: {
-                            _id: { $ifNull: ["$status", "UNKNOWN"] },
-                            count: { $sum: 1 },
-                        },
-                    },
-                ],
+                statusCounts: buildStatusCountsStage(),
                 monthlyRequests: [
                     {
                         $match: {
@@ -181,84 +314,8 @@ function buildRequestFacetPipeline(): Document[] {
                     },
                     { $sort: { _id: 1 } },
                 ],
-                wasteTotals: [
-                    { $unwind: "$items" },
-                    {
-                        $match: {
-                            "items.actualWeightKg": {
-                                $type: "number",
-                                $gte: 0,
-                            },
-                        },
-                    },
-                    {
-                        $group: {
-                            _id: null,
-                            totalWeightKg: {
-                                $sum: "$items.actualWeightKg",
-                            },
-                        },
-                    },
-                ],
-                wasteByCategory: [
-                    { $unwind: "$items" },
-                    {
-                        $match: {
-                            "items.categoryId": {
-                                $type: "objectId",
-                            },
-                            "items.actualWeightKg": {
-                                $type: "number",
-                                $gte: 0,
-                            },
-                        },
-                    },
-                    {
-                        $group: {
-                            _id: "$items.categoryId",
-                            categoryNameSnapshot: {
-                                $first: "$items.categoryNameSnapshot",
-                            },
-                            weightKg: {
-                                $sum: "$items.actualWeightKg",
-                            },
-                        },
-                    },
-                    {
-                        $lookup: {
-                            from: "categories",
-                            localField: "_id",
-                            foreignField: "_id",
-                            as: "category",
-                        },
-                    },
-                    {
-                        $project: {
-                            _id: 0,
-                            categoryId: { $toString: "$_id" },
-                            categoryName: {
-                                $ifNull: [
-                                    {
-                                        $arrayElemAt: [
-                                            "$category.name",
-                                            0,
-                                        ],
-                                    },
-                                    {
-                                        $ifNull: [
-                                            "$categoryNameSnapshot",
-                                            "Uncategorized",
-                                        ],
-                                    },
-                                ],
-                            },
-                            weightKg: {
-                                $round: ["$weightKg", WEIGHT_PRECISION],
-                            },
-                        },
-                    },
-                    { $sort: { weightKg: -1, categoryName: 1 } },
-                ],
+                wasteTotals: buildWasteTotalsStage(),
+                wasteByCategory: buildWasteCategoryStage(),
                 recyclingTotals: [
                     { $unwind: "$items" },
                     {
@@ -286,6 +343,21 @@ function buildRequestFacetPipeline(): Document[] {
                         },
                     },
                 ],
+            },
+        },
+    ];
+}
+
+function buildOperatorFacetPipeline(
+    operatorId: string
+): Document[] {
+    return [
+        { $match: { assignedOperatorId: operatorId } },
+        {
+            $facet: {
+                statusCounts: buildStatusCountsStage(),
+                wasteTotals: buildWasteTotalsStage(),
+                wasteByCategory: buildWasteCategoryStage(),
             },
         },
     ];
@@ -401,31 +473,9 @@ export async function getAdminDashboard(): Promise<AdminDashboardData> {
         requestFacet?.wasteTotals?.[0]?.totalWeightKg
     );
 
-    const wasteCategoryDistribution = (
-        requestFacet?.wasteByCategory ?? []
-    )
-        .map((bucket) => ({
-            categoryId:
-                typeof bucket.categoryId === "string"
-                    ? bucket.categoryId
-                    : "",
-            categoryName:
-                typeof bucket.categoryName === "string" &&
-                bucket.categoryName.trim().length > 0
-                    ? bucket.categoryName.trim()
-                    : "Uncategorized",
-            weightKg: roundWeight(bucket.weightKg),
-        }))
-        .filter(
-            (bucket) =>
-                bucket.categoryId.length > 0 &&
-                bucket.weightKg > 0
-        )
-        .sort(
-            (left, right) =>
-                right.weightKg - left.weightKg ||
-                left.categoryName.localeCompare(right.categoryName)
-        );
+    const wasteCategoryDistribution = buildWasteCategoryDistribution(
+        requestFacet?.wasteByCategory
+    );
 
     const recyclingTotals = requestFacet?.recyclingTotals?.[0];
     const totalRecycledWasteKg = roundWeight(
@@ -486,6 +536,91 @@ export async function getAdminDashboard(): Promise<AdminDashboardData> {
             ],
             collectionRequestStatusDistribution:
                 buildStatusDistribution(statusCounts),
+        },
+    };
+}
+
+function buildEmptyOperatorDashboard(): OperatorDashboardData {
+    return {
+        summary: {
+            totalAssignedRequests: 0,
+            newAssignedRequests: 0,
+            scheduledPickups: 0,
+            collectedRequests: 0,
+            completedRequests: 0,
+        },
+        charts: {
+            collectionStatistics: buildStatusDistribution(
+                new Map(),
+                OPERATOR_COLLECTION_STATISTICS_STATUSES
+            ),
+            wasteCategoryDistribution: [],
+            totalCollectedWasteKg: 0,
+        },
+    };
+}
+
+export async function getOperatorDashboard(
+    operatorId: string
+): Promise<OperatorDashboardData> {
+    const normalizedOperatorId =
+        typeof operatorId === "string" ? operatorId.trim() : "";
+
+    if (normalizedOperatorId.length === 0) {
+        return buildEmptyOperatorDashboard();
+    }
+
+    const facets = await requests
+        .aggregate<OperatorFacetRow>(
+            buildOperatorFacetPipeline(normalizedOperatorId)
+        )
+        .toArray();
+
+    const facet = facets[0];
+
+    const statusCounts = new Map<string, number>();
+    let totalAssignedRequests = 0;
+
+    for (const bucket of facet?.statusCounts ?? []) {
+        const count = Math.max(
+            0,
+            Math.trunc(toFiniteNumber(bucket.count))
+        );
+
+        totalAssignedRequests += count;
+
+        if (typeof bucket._id === "string") {
+            statusCounts.set(
+                bucket._id,
+                (statusCounts.get(bucket._id) ?? 0) + count
+            );
+        }
+    }
+
+    const summary: OperatorDashboardSummary = {
+        totalAssignedRequests,
+        newAssignedRequests: statusCounts.get("APPROVED") ?? 0,
+        scheduledPickups: statusCounts.get("SCHEDULED") ?? 0,
+        collectedRequests:
+            (statusCounts.get("COLLECTED") ?? 0) +
+            (statusCounts.get("AWAITING_PAYMENT") ?? 0),
+        completedRequests: statusCounts.get("COMPLETED") ?? 0,
+    };
+
+    return {
+        summary,
+        charts: {
+            collectionStatistics: buildStatusDistribution(
+                statusCounts,
+                OPERATOR_COLLECTION_STATISTICS_STATUSES
+            ),
+            wasteCategoryDistribution:
+                buildWasteCategoryDistribution(
+                    facet?.wasteByCategory
+                ),
+            totalCollectedWasteKg: roundWeight(
+                facet?.wasteTotals?.[0]?.totalWeightKg
+            ),
         },
     };
 }

@@ -3,7 +3,10 @@ import {
     authorize,
     authenticate,
 } from "../../middleware/auth.middleware.js";
-import { getAdminDashboard } from "./dashboard.controller.js";
+import {
+    getAdminDashboard,
+    getOperatorDashboard,
+} from "./dashboard.controller.js";
 
 const dashboardRouter = Router();
 
@@ -12,6 +15,13 @@ dashboardRouter.get(
     authenticate,
     authorize("admin"),
     getAdminDashboard
+);
+
+dashboardRouter.get(
+    "/operator",
+    authenticate,
+    authorize("operator"),
+    getOperatorDashboard
 );
 
 export default dashboardRouter;
