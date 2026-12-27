@@ -24,6 +24,8 @@ const BAD_REQUEST_MESSAGES = new Set([
     "Selected recycling center is invalid or inactive",
     "Processing notes must be a string",
     "Processing notes are too long",
+    "Invalid page number",
+    "Limit must be between 1 and 50",
 ]);
 
 const CONFLICT_MESSAGES = new Set([
@@ -89,7 +91,8 @@ export async function getEligibleRecyclingRequests(
         }
 
         const requests = await recyclingService.getEligibleRecyclingRequests(
-            req.user.id
+            req.user.id,
+            req.query
         );
 
         res.status(200).json({

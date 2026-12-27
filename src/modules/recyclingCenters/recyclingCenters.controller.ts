@@ -21,6 +21,8 @@ const BAD_REQUEST_MESSAGES = new Set([
     "A recycling center with this name already exists",
     "isActive must be a boolean",
     "No fields provided for update",
+    "Invalid page number",
+    "Limit must be between 1 and 50",
 ]);
 
 function handleRecyclingCenterError(
@@ -54,11 +56,13 @@ function handleRecyclingCenterError(
 }
 
 export async function getAllRecyclingCenters(
-    _req: Request,
+    req: Request,
     res: Response
 ): Promise<void> {
     try {
-        const centers = await recyclingCenterService.getAllRecyclingCenters();
+        const centers = await recyclingCenterService.getAllRecyclingCenters(
+            req.query
+        );
 
         res.status(200).json({
             success: true,

@@ -2,6 +2,10 @@ import { ObjectId, type Filter } from "mongodb";
 import type { AuthenticatedUser } from "../../types/auth.js";
 import { isTrustedUploadedImageUrl } from "../../utils/image-url.js";
 import {
+    buildPaginationResult,
+    parsePagination,
+} from "../../utils/pagination.js";
+import {
     areas,
     type Area,
 } from "../areas/areas.model.js";
@@ -62,7 +66,6 @@ const MAX_NOTES_LENGTH = 2000;
 const MAX_REJECTION_LENGTH = 1000;
 const MAX_IMAGE_URL_LENGTH = 2048;
 const MAX_SEARCH_LENGTH = 100;
-const MAX_PAGE_LIMIT = 100;
 
 const PROTECTED_REQUEST_FIELDS = [
     "requestNumber",
@@ -869,42 +872,6 @@ function getSearchTerm(query: RequestListQuery): string | null {
     return search.length > 0 ? search : null;
 }
 
-function parsePagination(query: RequestListQuery): {
-    page: number;
-    limit: number;
-} {
-    const rawPage = query.page;
-    const rawLimit = query.limit;
-    let page = 1;
-    let limit = 10;
-
-    if (rawPage !== undefined) {
-        if (typeof rawPage !== "string" || !/^\d+$/.test(rawPage)) {
-            throw new Error("Invalid page number");
-        }
-
-        page = Number(rawPage);
-
-        if (page < 1) {
-            throw new Error("Invalid page number");
-        }
-    }
-
-    if (rawLimit !== undefined) {
-        if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit)) {
-            throw new Error("Limit must be between 1 and 100");
-        }
-
-        limit = Number(rawLimit);
-
-        if (limit < 1 || limit > MAX_PAGE_LIMIT) {
-            throw new Error("Limit must be between 1 and 100");
-        }
-    }
-
-    return { page, limit };
-}
-
 function buildListFilter(
     baseFilter: Filter<RequestDocument>,
     query: RequestListQuery,
@@ -1063,13 +1030,7 @@ async function listRequests(
         requests.countDocuments(filter),
     ]);
 
-    return {
-        items,
-        page,
-        limit,
-        totalItems,
-        totalPages: totalItems === 0 ? 0 : Math.ceil(totalItems / limit),
-    };
+    return buildPaginationResult(items, page, limit, totalItems);
 }
 
 async function getAdminUserIds(): Promise<string[]> {

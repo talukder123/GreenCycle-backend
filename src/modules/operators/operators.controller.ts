@@ -29,6 +29,8 @@ const BAD_REQUEST_MESSAGES = new Set([
     "Protected account fields cannot be updated",
     "No valid fields provided for update",
     "isBlocked must be a boolean",
+    "Invalid page number",
+    "Limit must be between 1 and 50",
 ]);
 
 function handleOperatorError(
@@ -109,11 +111,11 @@ export async function createOperator(
 }
 
 export async function getAllOperators(
-    _req: Request,
+    req: Request,
     res: Response
 ): Promise<void> {
     try {
-        const operators = await operatorService.getAllOperators();
+        const operators = await operatorService.getAllOperators(req.query);
 
         res.status(200).json({
             success: true,

@@ -1,5 +1,10 @@
 import { MongoServerError, ObjectId, type Filter } from "mongodb";
 import {
+    buildPaginationResult,
+    parsePagination,
+    type PaginatedResult,
+} from "../../utils/pagination.js";
+import {
     recyclingCenters,
     type CreateRecyclingCenterInput,
     type RecyclingCenter,
@@ -131,8 +136,22 @@ export async function createRecyclingCenter(
     return newCenter;
 }
 
-export async function getAllRecyclingCenters(): Promise<RecyclingCenter[]> {
-    return recyclingCenters.find().sort({ name: 1 }).toArray();
+export async function getAllRecyclingCenters(
+    rawQuery: unknown = {}
+): Promise<PaginatedResult<RecyclingCenter>> {
+    const { page, limit } = parsePagination(rawQuery);
+    const filter: Filter<RecyclingCenter> = {};
+    const [items, totalItems] = await Promise.all([
+        recyclingCenters
+            .find(filter)
+            .sort({ name: 1 })
+            .skip((page - 1) * limit)
+            .limit(limit)
+            .toArray(),
+        recyclingCenters.countDocuments(filter),
+    ]);
+
+    return buildPaginationResult(items, page, limit, totalItems);
 }
 
 export async function getActiveRecyclingCenters(): Promise<RecyclingCenter[]> {

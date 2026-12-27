@@ -4,6 +4,11 @@ import {
     type UpdateFilter,
 } from "mongodb";
 import {
+    buildPaginationResult,
+    parsePagination,
+    type PaginatedResult,
+} from "../../utils/pagination.js";
+import {
     canTransitionRequestStatus,
     requests,
     type RequestDocument,
@@ -259,16 +264,26 @@ function canViewRecycling(request: RequestDocument): boolean {
 }
 
 export async function getEligibleRecyclingRequests(
-    operatorId: string
-): Promise<RecyclingRequest[]> {
-    return requests
-        .find({
-            assignedOperatorId: operatorId,
-            status: "PAID",
-            paymentStatus: "PAID",
-        })
-        .sort({ createdAt: -1 })
-        .toArray();
+    operatorId: string,
+    rawQuery: unknown = {}
+): Promise<PaginatedResult<RecyclingRequest>> {
+    const { page, limit } = parsePagination(rawQuery);
+    const filter: Filter<RequestDocument> = {
+        assignedOperatorId: operatorId,
+        status: "PAID",
+        paymentStatus: "PAID",
+    };
+    const [items, totalItems] = await Promise.all([
+        requests
+            .find(filter)
+            .sort({ createdAt: -1 })
+            .skip((page - 1) * limit)
+            .limit(limit)
+            .toArray(),
+        requests.countDocuments(filter),
+    ]);
+
+    return buildPaginationResult(items, page, limit, totalItems);
 }
 
 export async function getRecyclingRequestById(

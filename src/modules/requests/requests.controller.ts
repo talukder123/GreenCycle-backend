@@ -44,7 +44,7 @@ const BAD_REQUEST_MESSAGES = new Set([
     "No valid fields provided for update",
     "Invalid request ID",
     "Invalid page number",
-    "Limit must be between 1 and 100",
+    "Limit must be between 1 and 50",
     "Invalid request status filter",
     "Invalid payment status filter",
     "Invalid search filter",

@@ -1,5 +1,10 @@
-import { MongoServerError, ObjectId } from "mongodb";
+import { MongoServerError, ObjectId, type Filter } from "mongodb";
 import { db } from "../../config/database.js";
+import {
+    buildPaginationResult,
+    parsePagination,
+    type PaginatedResult,
+} from "../../utils/pagination.js";
 import {
     areas,
     type Area,
@@ -97,8 +102,22 @@ export async function createArea(areaData: CreateAreaInput): Promise<Area> {
     return newArea;
 }
 
-export async function getAllAreas(): Promise<Area[]> {
-    return areas.find().sort({ name: 1 }).toArray();
+export async function getAllAreas(
+    rawQuery: unknown = {}
+): Promise<PaginatedResult<Area>> {
+    const { page, limit } = parsePagination(rawQuery);
+    const filter: Filter<Area> = {};
+    const [items, totalItems] = await Promise.all([
+        areas
+            .find(filter)
+            .sort({ name: 1 })
+            .skip((page - 1) * limit)
+            .limit(limit)
+            .toArray(),
+        areas.countDocuments(filter),
+    ]);
+
+    return buildPaginationResult(items, page, limit, totalItems);
 }
 
 export async function getActiveAreas(): Promise<Area[]> {

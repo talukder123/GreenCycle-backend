@@ -1,6 +1,11 @@
 import { ObjectId, type Filter } from "mongodb";
 import { isTrustedUploadedImageUrl } from "../../utils/image-url.js";
 import {
+    buildPaginationResult,
+    parsePagination,
+    type PaginatedResult,
+} from "../../utils/pagination.js";
+import {
     requests,
     type RequestDocument,
 } from "../requests/requests.model.js";
@@ -87,8 +92,22 @@ export async function createCategory(categoryData: CreateCategoryInput): Promise
     return newCategory;
 }
 
-export async function getAllCategories(): Promise<Category[]> {
-    return categories.find().sort({ name: 1 }).toArray();
+export async function getAllCategories(
+    rawQuery: unknown = {}
+): Promise<PaginatedResult<Category>> {
+    const { page, limit } = parsePagination(rawQuery);
+    const filter: Filter<Category> = {};
+    const [items, totalItems] = await Promise.all([
+        categories
+            .find(filter)
+            .sort({ name: 1 })
+            .skip((page - 1) * limit)
+            .limit(limit)
+            .toArray(),
+        categories.countDocuments(filter),
+    ]);
+
+    return buildPaginationResult(items, page, limit, totalItems);
 }
 
 export async function getActiveCategories(): Promise<Category[]> {

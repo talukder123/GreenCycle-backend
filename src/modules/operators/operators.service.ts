@@ -1,6 +1,11 @@
 import { ObjectId, type Document, type Filter } from "mongodb";
 import { BETTER_AUTH_URL } from "../../config/auth.js";
 import { db } from "../../config/database.js";
+import {
+    buildPaginationResult,
+    parsePagination,
+    type PaginatedResult,
+} from "../../utils/pagination.js";
 import { notifications } from "../notifications/notifications.model.js";
 import {
     requests,
@@ -504,11 +509,20 @@ export async function createOperator(
     }
 }
 
-export async function getAllOperators(): Promise<OperatorProfile[]> {
-    const operatorList = await operators
-        .find({ role: "operator" }, { projection: OPERATOR_PROJECTION })
-        .sort({ createdAt: -1 })
-        .toArray();
+export async function getAllOperators(
+    rawQuery: unknown = {}
+): Promise<PaginatedResult<OperatorProfile>> {
+    const { page, limit } = parsePagination(rawQuery);
+    const filter: Filter<OperatorDocument> = { role: "operator" };
+    const [operatorList, totalItems] = await Promise.all([
+        operators
+            .find(filter, { projection: OPERATOR_PROJECTION })
+            .sort({ createdAt: -1 })
+            .skip((page - 1) * limit)
+            .limit(limit)
+            .toArray(),
+        operators.countDocuments(filter),
+    ]);
 
     const [countRows, weightRows] = await Promise.all([
         requests
@@ -633,7 +647,7 @@ export async function getAllOperators(): Promise<OperatorProfile[]> {
         weightRows.map((row) => [row._id, row])
     );
 
-    return operatorList.map((record) => {
+    const items = operatorList.map((record) => {
         const profile = toOperatorProfile(record);
         const stats = buildStatsFromRows(
             getOperatorCandidateIds(record, profile),
@@ -647,6 +661,8 @@ export async function getAllOperators(): Promise<OperatorProfile[]> {
             stats,
         };
     });
+
+    return buildPaginationResult(items, page, limit, totalItems);
 }
 
 export async function getOperatorStats(

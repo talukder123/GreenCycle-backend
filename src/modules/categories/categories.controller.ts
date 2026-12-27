@@ -15,6 +15,8 @@ const BAD_REQUEST_MESSAGES = new Set([
     "Category image is required",
     "Category image must be an uploaded image URL or local image path",
     "Category image URL is too long",
+    "Invalid page number",
+    "Limit must be between 1 and 50",
 ]);
 
 function handleCategoryError(
@@ -60,11 +62,11 @@ function handleCategoryError(
 }
 
 export async function getAllCategories(
-    _req: Request,
+    req: Request,
     res: Response
 ): Promise<void> {
     try {
-        const categories = await categoryService.getAllCategories();
+        const categories = await categoryService.getAllCategories(req.query);
 
         res.status(200).json({
             success: true,
