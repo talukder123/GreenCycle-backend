@@ -1,5 +1,9 @@
-import { ObjectId } from "mongodb";
+import { ObjectId, type Filter } from "mongodb";
 import { isTrustedUploadedImageUrl } from "../../utils/image-url.js";
+import {
+    requests,
+    type RequestDocument,
+} from "../requests/requests.model.js";
 import {
     categories,
     type Category,
@@ -12,6 +16,8 @@ const CATEGORY_IMAGE_REQUIRED_MESSAGE = "Category image is required";
 const CATEGORY_IMAGE_INVALID_MESSAGE =
     "Category image must be an uploaded image URL or local image path";
 const CATEGORY_IMAGE_TOO_LONG_MESSAGE = "Category image URL is too long";
+const CATEGORY_IN_USE_MESSAGE =
+    "Category has existing collection records and cannot be deleted. Deactivate the category instead.";
 
 function parseCategoryId(id: string): ObjectId {
     if (!ObjectId.isValid(id)) {
@@ -161,6 +167,25 @@ export async function updateCategory(
 
 export async function deleteCategory(id: string): Promise<void> {
     const objectId = parseCategoryId(id);
+    const [existingCategory, referenceCount] = await Promise.all([
+        categories.findOne(
+            { _id: objectId },
+            { projection: { _id: 1 } }
+        ),
+        requests.countDocuments({
+            "items.categoryId": {
+                $in: [objectId, objectId.toHexString()],
+            },
+        } as Filter<RequestDocument>),
+    ]);
+
+    if (!existingCategory) {
+        throw new Error("Category not found");
+    }
+
+    if (referenceCount > 0) {
+        throw new Error(CATEGORY_IN_USE_MESSAGE);
+    }
 
     const result = await categories.deleteOne({ _id: objectId });
     if (result.deletedCount === 0) {

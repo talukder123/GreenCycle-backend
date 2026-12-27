@@ -1,6 +1,7 @@
 import { ObjectId, type Document, type Filter } from "mongodb";
 import { BETTER_AUTH_URL } from "../../config/auth.js";
 import { db } from "../../config/database.js";
+import { notifications } from "../notifications/notifications.model.js";
 import {
     requests,
     type PaymentStatus,
@@ -29,6 +30,10 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PASSWORD_MIN_LENGTH = 8;
 const PASSWORD_MAX_LENGTH = 128;
 const WEIGHT_PRECISION = 3;
+const OPERATOR_ASSIGNMENT_NOTIFICATION_TYPES = [
+    "REQUEST_ASSIGNED",
+    "REQUEST_REASSIGNED",
+] as const;
 
 const BETTER_AUTH_ORIGIN = new URL(BETTER_AUTH_URL).origin;
 const BETTER_AUTH_SIGN_UP_URL = `${BETTER_AUTH_URL}/api/auth/sign-up/email`;
@@ -1023,11 +1028,19 @@ export async function updateOperatorStatus(
 
 export async function deleteOperator(id: string): Promise<{ id: string }> {
     const resolved = await resolveOperator(id);
-    const assignedCount = await requests.countDocuments({
-        assignedOperatorId: { $in: resolved.candidateIds },
-    } as Filter<RequestDocument>);
+    const [assignedCount, assignmentHistoryCount] = await Promise.all([
+        requests.countDocuments({
+            assignedOperatorId: { $in: resolved.candidateIds },
+        } as Filter<RequestDocument>),
+        notifications.countDocuments({
+            userId: { $in: resolved.candidateIds },
+            type: {
+                $in: [...OPERATOR_ASSIGNMENT_NOTIFICATION_TYPES],
+            },
+        }),
+    ]);
 
-    if (assignedCount > 0) {
+    if (assignedCount > 0 || assignmentHistoryCount > 0) {
         throw new Error(
             "Operator has existing collection records and cannot be deleted. Deactivate the operator instead."
         );

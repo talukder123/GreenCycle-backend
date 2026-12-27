@@ -39,7 +39,11 @@ function handleCategoryError(
             return;
         }
 
-        if (error.message === "A category with this name already exists") {
+        if (
+            error.message === "A category with this name already exists" ||
+            error.message ===
+                "Category has existing collection records and cannot be deleted. Deactivate the category instead."
+        ) {
             res.status(409).json({
                 success: false,
                 message: error.message,
