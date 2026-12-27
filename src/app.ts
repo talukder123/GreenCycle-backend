@@ -1,5 +1,5 @@
 
-import express from "express";
+import express, { type ErrorRequestHandler } from "express";
 import cors from "cors";
 import categoriesRouter from "./modules/categories/categories.routes.js";
 import uploadsRouter from "./modules/uploads/uploads.routes.js";
@@ -11,6 +11,7 @@ import recyclingRouter from "./modules/recycling/recycling.routes.js";
 import paymentsRouter from "./modules/payments/payments.routes.js";
 import dashboardRouter from "./modules/dashboard/dashboard.routes.js";
 import notificationsRouter from "./modules/notifications/notifications.routes.js";
+import aiRouter from "./modules/ai/ai.routes.js";
 import { handleStripeWebhook } from "./modules/payments/payments.controller.js";
 
 const app = express();
@@ -40,12 +41,37 @@ app.use("/api/recycling", recyclingRouter);
 app.use("/api/payments", paymentsRouter);
 app.use("/api/dashboard", dashboardRouter);
 app.use("/api/notifications", notificationsRouter);
+app.use("/api/ai", aiRouter);
 
-app.get("/", (req, res) => {
+app.get("/", (_req, res) => {
     res.status(200).json({
         success: true,
         message: "GreenCycle API is running!",
     });
 });
+
+const jsonErrorHandler: ErrorRequestHandler = (
+    error,
+    _req,
+    res,
+    next
+) => {
+    if (
+        typeof error === "object" &&
+        error !== null &&
+        "type" in error &&
+        (error as { type?: unknown }).type === "entity.too.large"
+    ) {
+        res.status(413).json({
+            success: false,
+            message: "Request payload is too large.",
+        });
+        return;
+    }
+
+    next(error);
+};
+
+app.use(jsonErrorHandler);
 
 export default app;

@@ -39,12 +39,27 @@ export type CollectionRequestStatusDistributionPoint = {
     count: number;
 };
 
+export type AreaCollectionStatisticsPoint = {
+    areaId: string;
+    areaName: string;
+    totalRequests: number;
+    totalCollectedWeightKg: number;
+};
+
+export type RecyclingCentrePerformancePoint = {
+    recyclingCentre: string;
+    processedWeightKg: number;
+    processedRequests: number;
+};
+
 export type AdminDashboardCharts = {
     monthlyCollectionRequests: MonthlyCollectionRequestPoint[];
     monthlyRevenue: MonthlyRevenuePoint[];
     wasteCategoryDistribution: WasteCategoryDistributionPoint[];
     recycledVsNonRecycledWaste: RecycledVsNonRecycledWastePoint[];
     collectionRequestStatusDistribution: CollectionRequestStatusDistributionPoint[];
+    areaCollectionStatistics: AreaCollectionStatisticsPoint[];
+    recyclingCentrePerformance: RecyclingCentrePerformancePoint[];
 };
 
 export type AdminDashboardData = {

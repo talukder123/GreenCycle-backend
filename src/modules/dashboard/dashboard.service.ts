@@ -8,9 +8,11 @@ import {
 import { users } from "../users/users.model.js";
 import type {
     AdminDashboardData,
+    AreaCollectionStatisticsPoint,
     CollectionRequestStatusDistributionPoint,
     OperatorDashboardData,
     OperatorDashboardSummary,
+    RecyclingCentrePerformancePoint,
     WasteCategoryDistributionPoint,
 } from "./dashboard.model.js";
 
@@ -68,12 +70,27 @@ type RecyclingTotalsBucket = {
     nonRecycledWeightKg: number;
 };
 
+type AreaCollectionBucket = {
+    areaId: string;
+    areaName: string | null;
+    totalRequests: number;
+    totalCollectedWeightKg: number;
+};
+
+type RecyclingCentrePerformanceBucket = {
+    recyclingCentre: string;
+    processedWeightKg: number;
+    processedRequests: number;
+};
+
 type RequestFacetRow = {
     statusCounts: StatusCountBucket[];
     monthlyRequests: MonthlyRequestBucket[];
     wasteTotals: WasteTotalBucket[];
     wasteByCategory: WasteCategoryBucket[];
     recyclingTotals: RecyclingTotalsBucket[];
+    areaCollectionStatistics: AreaCollectionBucket[];
+    recyclingCentrePerformance: RecyclingCentrePerformanceBucket[];
 };
 
 type OperatorFacetRow = {
@@ -289,6 +306,250 @@ function buildWasteCategoryDistribution(
         );
 }
 
+function buildAreaCollectionStatisticsStage(): Document[] {
+    return [
+        {
+            $match: {
+                "pickup.areaId": { $type: "objectId" },
+            },
+        },
+        {
+            $group: {
+                _id: "$pickup.areaId",
+                areaNameSnapshot: {
+                    $first: "$pickup.areaNameSnapshot",
+                },
+                totalRequests: { $sum: 1 },
+                totalCollectedWeightKg: {
+                    $sum: {
+                        $reduce: {
+                            input: { $ifNull: ["$items", []] },
+                            initialValue: 0,
+                            in: {
+                                $add: [
+                                    "$$value",
+                                    {
+                                        $cond: [
+                                            {
+                                                $and: [
+                                                    {
+                                                        $isNumber:
+                                                            "$$this.actualWeightKg",
+                                                    },
+                                                    {
+                                                        $gte: [
+                                                            "$$this.actualWeightKg",
+                                                            0,
+                                                        ],
+                                                    },
+                                                ],
+                                            },
+                                            {
+                                                $convert: {
+                                                    input:
+                                                        "$$this.actualWeightKg",
+                                                    to: "double",
+                                                    onError: 0,
+                                                    onNull: 0,
+                                                },
+                                            },
+                                            0,
+                                        ],
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        {
+            $lookup: {
+                from: "areas",
+                localField: "_id",
+                foreignField: "_id",
+                as: "area",
+            },
+        },
+        {
+            $project: {
+                _id: 0,
+                areaId: { $toString: "$_id" },
+                areaName: {
+                    $ifNull: [
+                        { $arrayElemAt: ["$area.name", 0] },
+                        {
+                            $ifNull: [
+                                "$areaNameSnapshot",
+                                "Unknown Area",
+                            ],
+                        },
+                    ],
+                },
+                totalRequests: 1,
+                totalCollectedWeightKg: {
+                    $round: [
+                        "$totalCollectedWeightKg",
+                        WEIGHT_PRECISION,
+                    ],
+                },
+            },
+        },
+        {
+            $sort: {
+                totalCollectedWeightKg: -1,
+                areaName: 1,
+            },
+        },
+    ];
+}
+
+function buildRecyclingCentrePerformanceStage(): Document[] {
+    return [
+        {
+            $match: {
+                "items.processingStatus": "PROCESSED",
+            },
+        },
+        { $unwind: "$items" },
+        {
+            $match: {
+                "items.processingStatus": "PROCESSED",
+                "items.recyclingCentre": { $type: "string" },
+                "items.recyclableWeightKg": {
+                    $type: "number",
+                    $gte: 0,
+                },
+                "items.nonRecyclableWeightKg": {
+                    $type: "number",
+                    $gte: 0,
+                },
+            },
+        },
+        {
+            $addFields: {
+                recyclingCentreName: {
+                    $trim: { input: "$items.recyclingCentre" },
+                },
+            },
+        },
+        {
+            $match: {
+                recyclingCentreName: { $ne: "" },
+            },
+        },
+        {
+            $group: {
+                _id: "$recyclingCentreName",
+                processedWeightKg: {
+                    $sum: {
+                        $add: [
+                            {
+                                $convert: {
+                                    input:
+                                        "$items.recyclableWeightKg",
+                                    to: "double",
+                                    onError: 0,
+                                    onNull: 0,
+                                },
+                            },
+                            {
+                                $convert: {
+                                    input:
+                                        "$items.nonRecyclableWeightKg",
+                                    to: "double",
+                                    onError: 0,
+                                    onNull: 0,
+                                },
+                            },
+                        ],
+                    },
+                },
+                requestIds: { $addToSet: "$_id" },
+            },
+        },
+        {
+            $project: {
+                _id: 0,
+                recyclingCentre: "$_id",
+                processedWeightKg: {
+                    $round: ["$processedWeightKg", WEIGHT_PRECISION],
+                },
+                processedRequests: { $size: "$requestIds" },
+            },
+        },
+        {
+            $sort: {
+                processedWeightKg: -1,
+                recyclingCentre: 1,
+            },
+        },
+    ];
+}
+
+function buildAreaCollectionStatistics(
+    buckets: AreaCollectionBucket[] | undefined
+): AreaCollectionStatisticsPoint[] {
+    return (buckets ?? [])
+        .map((bucket) => ({
+            areaId:
+                typeof bucket.areaId === "string"
+                    ? bucket.areaId
+                    : "",
+            areaName:
+                typeof bucket.areaName === "string" &&
+                bucket.areaName.trim().length > 0
+                    ? bucket.areaName.trim()
+                    : "Unknown Area",
+            totalRequests: Math.max(
+                0,
+                Math.trunc(toFiniteNumber(bucket.totalRequests))
+            ),
+            totalCollectedWeightKg: roundWeight(
+                bucket.totalCollectedWeightKg
+            ),
+        }))
+        .filter((bucket) => bucket.areaId.length > 0)
+        .sort(
+            (left, right) =>
+                right.totalCollectedWeightKg -
+                    left.totalCollectedWeightKg ||
+                left.areaName.localeCompare(right.areaName)
+        );
+}
+
+function buildRecyclingCentrePerformance(
+    buckets: RecyclingCentrePerformanceBucket[] | undefined
+): RecyclingCentrePerformancePoint[] {
+    return (buckets ?? [])
+        .map((bucket) => ({
+            recyclingCentre:
+                typeof bucket.recyclingCentre === "string"
+                    ? bucket.recyclingCentre.trim()
+                    : "",
+            processedWeightKg: roundWeight(
+                bucket.processedWeightKg
+            ),
+            processedRequests: Math.max(
+                0,
+                Math.trunc(toFiniteNumber(bucket.processedRequests))
+            ),
+        }))
+        .filter(
+            (bucket) =>
+                bucket.recyclingCentre.length > 0 &&
+                bucket.processedWeightKg > 0
+        )
+        .sort(
+            (left, right) =>
+                right.processedWeightKg -
+                    left.processedWeightKg ||
+                left.recyclingCentre.localeCompare(
+                    right.recyclingCentre
+                )
+        );
+}
+
 function buildRequestFacetPipeline(): Document[] {
     return [
         {
@@ -343,6 +604,10 @@ function buildRequestFacetPipeline(): Document[] {
                         },
                     },
                 ],
+                areaCollectionStatistics:
+                    buildAreaCollectionStatisticsStage(),
+                recyclingCentrePerformance:
+                    buildRecyclingCentrePerformanceStage(),
             },
         },
     ];
@@ -477,6 +742,15 @@ export async function getAdminDashboard(): Promise<AdminDashboardData> {
         requestFacet?.wasteByCategory
     );
 
+    const areaCollectionStatistics = buildAreaCollectionStatistics(
+        requestFacet?.areaCollectionStatistics
+    );
+
+    const recyclingCentrePerformance =
+        buildRecyclingCentrePerformance(
+            requestFacet?.recyclingCentrePerformance
+        );
+
     const recyclingTotals = requestFacet?.recyclingTotals?.[0];
     const totalRecycledWasteKg = roundWeight(
         recyclingTotals?.recycledWeightKg
@@ -536,6 +810,8 @@ export async function getAdminDashboard(): Promise<AdminDashboardData> {
             ],
             collectionRequestStatusDistribution:
                 buildStatusDistribution(statusCounts),
+            areaCollectionStatistics,
+            recyclingCentrePerformance,
         },
     };
 }
