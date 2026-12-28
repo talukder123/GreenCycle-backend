@@ -1,4 +1,6 @@
 
+/// <reference path="./types/express.d.ts" />
+
 import express, { type ErrorRequestHandler } from "express";
 import cors from "cors";
 import categoriesRouter from "./modules/categories/categories.routes.js";
