@@ -8,8 +8,6 @@
     "rootDir": "./src",
     "outDir": "./dist",
 
-    "types": ["node"],
-
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,

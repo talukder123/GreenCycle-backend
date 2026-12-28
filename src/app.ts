@@ -19,9 +19,18 @@ import { handleStripeWebhook } from "./modules/payments/payments.controller.js";
 
 const app = express();
 
+const allowedOrigins = [
+    "http://localhost:3000",
+    "https://green-cycle-frontend.vercel.app",
+];
+
+if (process.env.CLIENT_URL) {
+    allowedOrigins.push(process.env.CLIENT_URL);
+}
+
 // Middlewares
 app.use(cors({
-    origin: process.env.CLIENT_URL,
+    origin: allowedOrigins,
     credentials: true,
 }));
 
